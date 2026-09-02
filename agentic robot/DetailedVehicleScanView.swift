@@ -19,6 +19,7 @@ struct DetailedPanelCapture: Identifiable {
 
     func removeTemporaryVideo() {
         try? FileManager.default.removeItem(at: videoURL)
+        representativeFrames.forEach { $0.removeTemporaryFile() }
     }
 }
 
@@ -574,9 +575,15 @@ struct DetailedVehicleScanView: View {
                 let metadata = try await DetailedCaptureFileStore.previewMetadata(for: storedURL)
                 try Task.checkCancellation()
 
+                guard metadata.durationSeconds >= DetailedScanFrameProcessor.minimumRecordingDurationSeconds else {
+                    throw DetailedScanFrameProcessingError.recordingTooShort(
+                        minimumSeconds: DetailedScanFrameProcessor.minimumRecordingDurationSeconds
+                    )
+                }
+
                 if !allowDurationOverride,
-                   !DetailedVehicleScanSpecification.recommendedRecordingDurationSeconds
-                    .contains(metadata.durationSeconds) {
+                   metadata.durationSeconds > DetailedVehicleScanSpecification
+                    .recommendedRecordingDurationSeconds.upperBound {
                     await MainActor.run {
                         isPreparingCapture = false
                         preparationTask = nil
@@ -597,7 +604,7 @@ struct DetailedVehicleScanView: View {
 
                 await MainActor.run {
                     if let previous = captures[panel], previous.videoURL != storedURL {
-                        try? FileManager.default.removeItem(at: previous.videoURL)
+                        previous.removeTemporaryVideo()
                     }
                     captures[panel] = DetailedPanelCapture(
                         panel: panel,
