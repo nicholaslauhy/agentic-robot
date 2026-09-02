@@ -281,8 +281,8 @@ enum DetailedScanAnalysisError: LocalizedError {
 }
 
 enum DetailedScanSubmissionValidator {
-    static let requiredPanelCount = DetailedVehicleScanSpecification.panels.count
-    static let requiredFramesPerPanel = DetailedScanFrameProcessor.representativeFrameCount
+    nonisolated static let requiredPanelCount = DetailedVehicleScanSpecification.panels.count
+    nonisolated static let requiredFramesPerPanel = DetailedScanFrameProcessor.representativeFrameCount
 
     static func validate(_ captures: [DetailedPanelCapture]) throws -> [DetailedPanelCapture] {
         guard !captures.isEmpty else {
@@ -362,8 +362,100 @@ enum DetailedScanSubmissionValidator {
     }
 }
 
+struct DetailedScanMultipartPayload: Sendable {
+    let body: Data
+    let boundary: String
+    let frameByteCounts: [Int]
+
+    var frameCount: Int { frameByteCounts.count }
+}
+
+enum DetailedScanMultipartPreparationError: Error, Sendable {
+    case frameEncodingFailed(index: Int)
+    case incorrectFrameCount(actual: Int)
+}
+
+/// Builds the potentially large request body away from MainActor. Production
+/// frames are read from compressed temporary files, so this never needs to
+/// decode all full-resolution panel images merely to upload them.
+enum DetailedScanMultipartBuilder {
+    nonisolated static func prepare(
+        panelId: String,
+        angleIndex: Int,
+        angleName: String,
+        frames: [DetailedScanFrame],
+        compressionQuality: CGFloat
+    ) async throws -> DetailedScanMultipartPayload {
+        let task = Task.detached(priority: .userInitiated) {
+            try build(
+                panelId: panelId,
+                angleIndex: angleIndex,
+                angleName: angleName,
+                frames: frames,
+                compressionQuality: compressionQuality
+            )
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    nonisolated private static func build(
+        panelId: String,
+        angleIndex: Int,
+        angleName: String,
+        frames: [DetailedScanFrame],
+        compressionQuality: CGFloat
+    ) throws -> DetailedScanMultipartPayload {
+        guard frames.count == DetailedScanSubmissionValidator.requiredFramesPerPanel else {
+            throw DetailedScanMultipartPreparationError.incorrectFrameCount(
+                actual: frames.count
+            )
+        }
+
+        let boundary = "DetailedScan-\(UUID().uuidString)"
+        var body = Data()
+        body.appendFormField(name: "panel_id", value: panelId, boundary: boundary)
+        body.appendFormField(
+            name: "angle_index",
+            value: String(angleIndex),
+            boundary: boundary
+        )
+        body.appendFormField(name: "angle_name", value: angleName, boundary: boundary)
+
+        var byteCounts: [Int] = []
+        byteCounts.reserveCapacity(frames.count)
+        for (index, frame) in frames.enumerated() {
+            try Task.checkCancellation()
+            guard let imageData = frame.uploadJPEGData(
+                compressionQuality: compressionQuality
+            ), !imageData.isEmpty else {
+                throw DetailedScanMultipartPreparationError.frameEncodingFailed(index: index)
+            }
+            byteCounts.append(imageData.count)
+            body.appendFile(
+                fieldName: "files",
+                filename: "\(panelId)-view-\(index + 1).jpg",
+                mimeType: "image/jpeg",
+                data: imageData,
+                boundary: boundary
+            )
+        }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        return DetailedScanMultipartPayload(
+            body: body,
+            boundary: boundary,
+            frameByteCounts: byteCounts
+        )
+    }
+}
+
 final class DetailedScanAnalysisService {
     static let shared = DetailedScanAnalysisService()
+    nonisolated static let frameUploadCompressionQuality =
+        DetailedScanFrameProcessor.frameStorageCompressionQuality
 
     private init() {}
 
@@ -425,10 +517,14 @@ final class DetailedScanAnalysisService {
                   overviewImages.indices.contains(finding.damage.angleIndex) else {
                 throw DetailedScanAnalysisError.invalidFindingReference(panel: finding.panelId)
             }
+            guard let sourceImage = capture.representativeFrames[finding.frameIndex]
+                .fullResolutionImage() else {
+                throw DetailedScanAnalysisError.invalidFindingReference(panel: finding.panelId)
+            }
             do {
                 let result = try await project(
                     finding: finding,
-                    sourceImage: capture.representativeFrames[finding.frameIndex].image,
+                    sourceImage: sourceImage,
                     overviewImage: overviewImages[finding.damage.angleIndex]
                 )
                 projected.append(result)
@@ -453,51 +549,37 @@ final class DetailedScanAnalysisService {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 300
-        let boundary = "DetailedScan-\(UUID().uuidString)"
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-
-        let encodedFrames = try capture.representativeFrames.enumerated().map { index, frame in
-            guard let imageData = frame.image.htxNormalizedImage().jpegData(compressionQuality: 0.82) else {
-                throw DetailedScanAnalysisError.frameEncodingFailed(capture.panel)
-            }
-            return (index, imageData)
-        }
-        guard encodedFrames.count == DetailedScanSubmissionValidator.requiredFramesPerPanel else {
+        let preparedPayload: DetailedScanMultipartPayload
+        do {
+            preparedPayload = try await DetailedScanMultipartBuilder.prepare(
+                panelId: capture.panel.rawValue,
+                angleIndex: capture.panel.overviewAngle.rawValue,
+                angleName: capture.panel.overviewAngle.label,
+                frames: capture.representativeFrames,
+                compressionQuality: Self.frameUploadCompressionQuality
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch DetailedScanMultipartPreparationError.incorrectFrameCount(let actual) {
             throw DetailedScanAnalysisError.incompletePanelFrames(
                 panel: capture.panel,
                 expected: DetailedScanSubmissionValidator.requiredFramesPerPanel,
-                actual: encodedFrames.count
+                actual: actual
             )
+        } catch {
+            throw DetailedScanAnalysisError.frameEncodingFailed(capture.panel)
         }
-
-        var body = Data()
-        body.appendFormField(name: "panel_id", value: capture.panel.rawValue, boundary: boundary)
-        body.appendFormField(
-            name: "angle_index",
-            value: String(capture.panel.overviewAngle.rawValue),
-            boundary: boundary
-        )
-        body.appendFormField(
-            name: "angle_name",
-            value: capture.panel.overviewAngle.label,
-            boundary: boundary
+        request.setValue(
+            "multipart/form-data; boundary=\(preparedPayload.boundary)",
+            forHTTPHeaderField: "Content-Type"
         )
 
-        for (index, imageData) in encodedFrames {
-            try Task.checkCancellation()
-            body.appendFile(
-                fieldName: "files",
-                filename: "\(capture.panel.rawValue)-view-\(index + 1).jpg",
-                mimeType: "image/jpeg",
-                data: imageData,
-                boundary: boundary
-            )
-        }
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        print("[Detailed Scan] Uploading \(capture.panel.rawValue) with \(preparedPayload.frameCount) viewpoints")
 
-        print("[Detailed Scan] Uploading \(capture.panel.rawValue) with \(encodedFrames.count) viewpoints")
-
-        let (data, httpResponse) = try await uploadWithRetry(request: request, body: body)
+        let (data, httpResponse) = try await uploadWithRetry(
+            request: request,
+            body: preparedPayload.body
+        )
         try Task.checkCancellation()
         guard (200...299).contains(httpResponse.statusCode) else {
             let detail = (try? JSONDecoder().decode(ServerDetail.self, from: data).detail)
@@ -516,11 +598,11 @@ final class DetailedScanAnalysisService {
             try DetailedScanSubmissionValidator.validate(
                 response: response,
                 for: capture,
-                submittedFrameCount: encodedFrames.count
+                submittedFrameCount: preparedPayload.frameCount
             )
             print(
                 "[Detailed Scan] Backend acknowledged \(response.panelId): "
-                    + "\(response.processedFrames)/\(encodedFrames.count) viewpoints, "
+                    + "\(response.processedFrames)/\(preparedPayload.frameCount) viewpoints, "
                     + "\(response.results.count) finding(s)"
             )
             return response
@@ -814,14 +896,14 @@ enum DetailedProjectionReviewPolicy {
 }
 
 private extension Data {
-    mutating func appendFormField(name: String, value: String, boundary: String) {
+    nonisolated mutating func appendFormField(name: String, value: String, boundary: String) {
         append("--\(boundary)\r\n".data(using: .utf8)!)
         append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
         append(value.data(using: .utf8)!)
         append("\r\n".data(using: .utf8)!)
     }
 
-    mutating func appendFile(
+    nonisolated mutating func appendFile(
         fieldName: String,
         filename: String,
         mimeType: String,

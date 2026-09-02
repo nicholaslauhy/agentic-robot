@@ -175,6 +175,82 @@ final class agentic_robotTests: XCTestCase {
         XCTAssertTrue(rejected.issues.contains { $0.localizedCaseInsensitiveContains("shaky") })
     }
 
+    func testDetailedFrameSamplingUsesFiveDenseTemporalBins() {
+        XCTAssertEqual(
+            DetailedScanFrameProcessor.temporalBinRanges.count,
+            DetailedScanFrameProcessor.representativeFrameCount
+        )
+        XCTAssertEqual(
+            DetailedScanFrameProcessor.candidateFractionsByBin.map(\.count),
+            Array(
+                repeating: DetailedScanFrameProcessor.candidatesPerTemporalBin,
+                count: DetailedScanFrameProcessor.representativeFrameCount
+            )
+        )
+
+        for (range, candidates) in zip(
+            DetailedScanFrameProcessor.temporalBinRanges,
+            DetailedScanFrameProcessor.candidateFractionsByBin
+        ) {
+            XCTAssertTrue(candidates.allSatisfy(range.contains))
+            XCTAssertEqual(candidates, candidates.sorted())
+        }
+        XCTAssertEqual(DetailedScanFrameProcessor.maximumRetainedDimension, 2560)
+        XCTAssertEqual(DetailedScanAnalysisService.frameUploadCompressionQuality, 0.92)
+    }
+
+    func testDetailedFrameSelectionPrefersUsableThenSharperCandidate() {
+        let unusableButSharp = DetailedScanFrame(
+            timestampSeconds: 0.10,
+            image: UIImage(),
+            brightness: 0.50,
+            sharpness: 0.20,
+            clippedPixelRatio: 0.80
+        )
+        let usableSoft = DetailedScanFrame(
+            timestampSeconds: 0.12,
+            image: UIImage(),
+            brightness: 0.50,
+            sharpness: 0.03,
+            clippedPixelRatio: 0.02
+        )
+        let usableSharp = DetailedScanFrame(
+            timestampSeconds: 0.14,
+            image: UIImage(),
+            brightness: 0.50,
+            sharpness: 0.06,
+            clippedPixelRatio: 0.02
+        )
+
+        let selected = DetailedScanFrameProcessor.preferredFrame(
+            in: [unusableButSharp, usableSoft, usableSharp]
+        )
+
+        XCTAssertEqual(selected?.id, usableSharp.id)
+    }
+
+    func testDetailedFrameQualityRegionFocusesOnCentralPanelGuide() {
+        let imageSize = CGSize(width: 4000, height: 3000)
+        let region = DetailedScanFrameProcessor.qualityRegion(in: imageSize)
+
+        XCTAssertEqual(region, CGRect(x: 560, y: 660, width: 2880, height: 1800))
+        XCTAssertTrue(CGRect(origin: .zero, size: imageSize).contains(region))
+        XCTAssertEqual(region.midX, imageSize.width / 2)
+        XCTAssertEqual(region.midY, imageSize.height * 0.52)
+    }
+
+    func testDetailedFrameQualityIgnoresSharpBackgroundOutsidePanelGuide() {
+        let panelIsSharp = makeQualityTestImage(panelIsSharp: true)
+        let backgroundIsSharp = makeQualityTestImage(panelIsSharp: false)
+
+        let panelMetrics = DetailedScanFrameProcessor.qualityMetrics(for: panelIsSharp)
+        let backgroundMetrics = DetailedScanFrameProcessor.qualityMetrics(for: backgroundIsSharp)
+
+        XCTAssertGreaterThan(panelMetrics.sharpness, 0.03)
+        XCTAssertLessThan(backgroundMetrics.sharpness, 0.005)
+        XCTAssertGreaterThan(panelMetrics.sharpness, backgroundMetrics.sharpness * 8)
+    }
+
     @MainActor
     func testDetailedFrameProcessorExtractsFiveFramesFromVideo() async throws {
         let videoURL = try await makeTexturedTestVideo()
@@ -184,6 +260,10 @@ final class agentic_robotTests: XCTestCase {
             videoURL: videoURL,
             durationSeconds: 3
         )
+        defer { processed.frames.forEach { $0.removeTemporaryFile() } }
+
+        let assetDuration = try await AVURLAsset(url: videoURL).load(.duration)
+        let assetDurationSeconds = CMTimeGetSeconds(assetDuration)
 
         XCTAssertEqual(
             processed.frames.count,
@@ -191,12 +271,144 @@ final class agentic_robotTests: XCTestCase {
         )
         XCTAssertEqual(processed.assessment.usableFrameCount, 5)
         XCTAssertTrue(processed.assessment.passed)
-        for (actual, expected) in zip(
-            processed.frames.map(\.timestampSeconds),
-            DetailedScanFrameProcessor.sampleFractions.map { $0 * 3 }
+        XCTAssertTrue(processed.frames.allSatisfy(\.isFileBacked))
+        XCTAssertTrue(processed.frames.allSatisfy { frame in
+            guard let url = frame.sourceFileURL else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        })
+        XCTAssertTrue(processed.frames.allSatisfy { frame in
+            max(frame.image.size.width, frame.image.size.height)
+                <= DetailedScanFrameProcessor.thumbnailMaximumDimension
+        })
+        for (frame, temporalRange) in zip(
+            processed.frames,
+            DetailedScanFrameProcessor.temporalBinRanges
         ) {
-            XCTAssertEqual(actual, expected, accuracy: 0.03)
+            let fraction = frame.timestampSeconds / assetDurationSeconds
+            XCTAssertGreaterThanOrEqual(fraction, temporalRange.lowerBound - 0.02)
+            XCTAssertLessThanOrEqual(fraction, temporalRange.upperBound + 0.02)
         }
+        XCTAssertTrue(
+            DetailedScanFrameProcessor.hasDistinctTemporalCoverage(
+                timestamps: processed.frames.map(\.timestampSeconds),
+                durationSeconds: assetDurationSeconds
+            )
+        )
+    }
+
+    func testDetailedFrameTemporalCoverageRejectsDuplicateOrCrowdedViewpoints() {
+        XCTAssertFalse(
+            DetailedScanFrameProcessor.hasDistinctTemporalCoverage(
+                timestamps: [0.2, 0.2, 0.8, 1.1, 1.4],
+                durationSeconds: 2
+            )
+        )
+        XCTAssertFalse(
+            DetailedScanFrameProcessor.hasDistinctTemporalCoverage(
+                timestamps: [0.2, 0.3, 0.8, 1.1, 1.4],
+                durationSeconds: 2
+            )
+        )
+        XCTAssertTrue(
+            DetailedScanFrameProcessor.hasDistinctTemporalCoverage(
+                timestamps: [1, 5, 10, 15, 20],
+                durationSeconds: 22
+            )
+        )
+    }
+
+    @MainActor
+    func testDetailedFrameProcessorRejectsTooShortRecording() async throws {
+        let videoURL = try await makeTexturedTestVideo(frameCount: 12, frameRate: 15)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        do {
+            _ = try await DetailedScanFrameProcessor.process(
+                videoURL: videoURL,
+                durationSeconds: 0.8
+            )
+            XCTFail("Expected a short recording to be rejected")
+        } catch DetailedScanFrameProcessingError.recordingTooShort(let minimumSeconds) {
+            XCTAssertEqual(
+                minimumSeconds,
+                DetailedScanFrameProcessor.minimumRecordingDurationSeconds
+            )
+        }
+    }
+
+    @MainActor
+    func testDetailedFrameProcessorHonoursCancellation() async throws {
+        let videoURL = try await makeTexturedTestVideo()
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let processingTask = Task {
+            try await DetailedScanFrameProcessor.process(
+                videoURL: videoURL,
+                durationSeconds: 3
+            )
+        }
+        processingTask.cancel()
+
+        do {
+            let unexpected = try await processingTask.value
+            unexpected.frames.forEach { $0.removeTemporaryFile() }
+            XCTFail("Expected frame extraction to observe cancellation")
+        } catch is CancellationError {
+            // Expected.
+        }
+    }
+
+    @MainActor
+    func testDetailedMultipartContainsFiveNonemptyFramesInOrder() async throws {
+        let image = makeQualityTestImage(panelIsSharp: true)
+        guard let jpegData = image.jpegData(compressionQuality: 0.9) else {
+            return XCTFail("Could not create JPEG fixture")
+        }
+        let frameURLs = try (0..<5).map { index in
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("multipart-frame-\(index)-\(UUID().uuidString).jpg")
+            try jpegData.write(to: url, options: .atomic)
+            return url
+        }
+        defer { frameURLs.forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        let frames = frameURLs.enumerated().map { index, url in
+            DetailedScanFrame(
+                timestampSeconds: Double(index),
+                image: image,
+                sourceFileURL: url,
+                brightness: 0.5,
+                sharpness: 0.05,
+                clippedPixelRatio: 0.01
+            )
+        }
+        let payload = try await DetailedScanMultipartBuilder.prepare(
+            panelId: DetailedVehiclePanel.leftFrontDoor.rawValue,
+            angleIndex: VehicleOverviewAngle.leftSide.rawValue,
+            angleName: VehicleOverviewAngle.leftSide.label,
+            frames: frames,
+            compressionQuality: DetailedScanAnalysisService.frameUploadCompressionQuality
+        )
+
+        XCTAssertEqual(payload.frameCount, 5)
+        XCTAssertTrue(payload.frameByteCounts.allSatisfy { $0 == jpegData.count && $0 > 0 })
+        let bodyText = String(decoding: payload.body, as: UTF8.self)
+        XCTAssertEqual(
+            bodyText.components(separatedBy: "name=\"files\"").count - 1,
+            5
+        )
+        var searchStart = bodyText.startIndex
+        for index in 1...5 {
+            let filename = "left_front_door-view-\(index).jpg"
+            guard let range = bodyText.range(
+                of: filename,
+                range: searchStart..<bodyText.endIndex
+            ) else {
+                return XCTFail("Missing or out-of-order multipart file \(filename)")
+            }
+            searchStart = range.upperBound
+        }
+        XCTAssertTrue(bodyText.hasSuffix("--\(payload.boundary)--\r\n"))
     }
 
     @MainActor
@@ -395,13 +607,14 @@ final class agentic_robotTests: XCTestCase {
         )
     }
 
-    private func makeTexturedTestVideo() async throws -> URL {
+    private func makeTexturedTestVideo(
+        frameCount: Int = 45,
+        frameRate: Int32 = 15
+    ) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("detailed-frame-test-\(UUID().uuidString).mov")
         let width = 320
         let height = 240
-        let frameRate: Int32 = 15
-        let frameCount = 45
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(
             mediaType: .video,
@@ -499,6 +712,49 @@ final class agentic_robotTests: XCTestCase {
             }
         }
         return buffer
+    }
+
+    private func makeQualityTestImage(panelIsSharp: Bool) -> UIImage {
+        let size = CGSize(width: 400, height: 300)
+        let panelRegion = DetailedScanFrameProcessor.qualityRegion(in: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor(white: 0.5, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+
+            let texturedRegion = panelIsSharp
+                ? panelRegion
+                : CGRect(origin: .zero, size: size)
+            let tileSize: CGFloat = 8
+            let minX = Int(texturedRegion.minX / tileSize)
+            let maxX = Int(ceil(texturedRegion.maxX / tileSize))
+            let minY = Int(texturedRegion.minY / tileSize)
+            let maxY = Int(ceil(texturedRegion.maxY / tileSize))
+            for row in minY..<maxY {
+                for column in minX..<maxX {
+                    let colour = (row + column).isMultiple(of: 2)
+                        ? UIColor(white: 0.20, alpha: 1)
+                        : UIColor(white: 0.80, alpha: 1)
+                    colour.setFill()
+                    context.fill(
+                        CGRect(
+                            x: CGFloat(column) * tileSize,
+                            y: CGFloat(row) * tileSize,
+                            width: tileSize,
+                            height: tileSize
+                        ).intersection(texturedRegion)
+                    )
+                }
+            }
+
+            if !panelIsSharp {
+                UIColor(white: 0.5, alpha: 1).setFill()
+                context.fill(panelRegion)
+            }
+        }
     }
 
     @MainActor
