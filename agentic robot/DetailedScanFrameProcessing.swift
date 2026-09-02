@@ -99,6 +99,22 @@ struct DetailedScanQualityAssessment: Sendable {
     }
 }
 
+struct DetailedScanFrameProcessingResult: Sendable {
+    let frames: [DetailedScanFrame]
+    let assessment: DetailedScanQualityAssessment
+    let hasDistinctTemporalCoverage: Bool
+}
+
+enum DetailedScanTemporalOverridePolicy {
+    nonisolated static func canOffer(
+        for result: DetailedScanFrameProcessingResult
+    ) -> Bool {
+        result.frames.count == DetailedScanFrameProcessor.representativeFrameCount
+            && result.assessment.passed
+            && !result.hasDistinctTemporalCoverage
+    }
+}
+
 enum DetailedScanFrameProcessingError: LocalizedError {
     case invalidRecording
     case recordingTooShort(minimumSeconds: Double)
@@ -159,7 +175,7 @@ enum DetailedScanFrameProcessor {
     nonisolated static func process(
         videoURL: URL,
         durationSeconds: Double
-    ) async throws -> (frames: [DetailedScanFrame], assessment: DetailedScanQualityAssessment) {
+    ) async throws -> DetailedScanFrameProcessingResult {
         let extractionTask = Task.detached(priority: .userInitiated) {
             guard durationSeconds.isFinite, durationSeconds > 0 else {
                 throw DetailedScanFrameProcessingError.invalidRecording
@@ -254,19 +270,20 @@ enum DetailedScanFrameProcessor {
             guard frames.count == representativeFrameCount else {
                 throw DetailedScanFrameProcessingError.frameExtractionFailed
             }
-            guard hasDistinctTemporalCoverage(
-                timestamps: frames.map(\.timestampSeconds),
-                durationSeconds: assetDurationSeconds
-            ) else {
-                throw DetailedScanFrameProcessingError.insufficientTemporalSeparation
-            }
-
             let assessment = assess(frames)
             guard assessment.passed else {
                 throw DetailedScanFrameProcessingError.insufficientQuality(assessment.issues)
             }
+            let hasDistinctTimestamps = hasDistinctTemporalCoverage(
+                timestamps: frames.map(\.timestampSeconds),
+                durationSeconds: assetDurationSeconds
+            )
             shouldKeepFrameFiles = true
-            return (frames, assessment)
+            return DetailedScanFrameProcessingResult(
+                frames: frames,
+                assessment: assessment,
+                hasDistinctTemporalCoverage: hasDistinctTimestamps
+            )
         }
 
         let result = try await withTaskCancellationHandler {
@@ -278,7 +295,7 @@ enum DetailedScanFrameProcessor {
             try Task.checkCancellation()
             return result
         } catch {
-            result.0.forEach { $0.removeTemporaryFile() }
+            result.frames.forEach { $0.removeTemporaryFile() }
             throw error
         }
     }

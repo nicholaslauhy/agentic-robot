@@ -23,11 +23,61 @@ struct DetailedPanelCapture: Identifiable {
     }
 }
 
-private struct DetailedDurationOverride: Identifiable {
+private struct DetailedCaptureOverride: Identifiable {
+    enum Reason {
+        case recordingDuration
+        case frameSpacing
+    }
+
     let id = UUID()
     let videoURL: URL
     let panel: DetailedVehiclePanel
     let durationSeconds: Double
+    let reason: Reason
+    let preparedCapture: DetailedPanelCapture?
+
+    init(
+        videoURL: URL,
+        panel: DetailedVehiclePanel,
+        durationSeconds: Double,
+        reason: Reason,
+        preparedCapture: DetailedPanelCapture? = nil
+    ) {
+        self.videoURL = videoURL
+        self.panel = panel
+        self.durationSeconds = durationSeconds
+        self.reason = reason
+        self.preparedCapture = preparedCapture
+    }
+
+    var title: String {
+        switch reason {
+        case .recordingDuration:
+            return "Use This Recording?"
+        case .frameSpacing:
+            return "Use These Viewpoints Anyway?"
+        }
+    }
+
+    var message: String {
+        switch reason {
+        case .recordingDuration:
+            return String(
+                format: "This recording is %.1f seconds. A 3–7 second sweep is recommended so the five sampled viewpoints are well spaced, but you can still continue with this recording.",
+                durationSeconds
+            )
+        case .frameSpacing:
+            return "Five readable frames were recovered, but their timestamps are closer together than expected. Continue only if the same panel stayed visible during one continuous sweep. The backend will still verify the panel movement before analysing damage."
+        }
+    }
+
+    func removeTemporaryFiles() {
+        if let preparedCapture {
+            preparedCapture.removeTemporaryVideo()
+        } else {
+            try? FileManager.default.removeItem(at: videoURL)
+        }
+    }
 }
 
 /// Optional close-up capture performed after the four overview photographs.
@@ -50,7 +100,7 @@ struct DetailedVehicleScanView: View {
     @State private var isPreparingCapture = false
     @State private var isRequestingCaptureAccess = false
     @State private var playbackCapture: DetailedPanelCapture?
-    @State private var durationOverride: DetailedDurationOverride?
+    @State private var captureOverride: DetailedCaptureOverride?
     @State private var preparationTask: Task<Void, Never>?
 
     init(
@@ -172,25 +222,24 @@ struct DetailedVehicleScanView: View {
             .sheet(item: $playbackCapture) { capture in
                 DetailedVideoPlaybackView(capture: capture)
             }
-            .alert(item: $durationOverride) { pending in
+            .alert(item: $captureOverride) { pending in
                 Alert(
-                    title: Text("Use This Recording?"),
-                    message: Text(
-                        String(
-                            format: "This recording is %.1f seconds. A 3–7 second sweep is recommended so the five sampled viewpoints are well spaced, but you can still continue with this recording.",
-                            pending.durationSeconds
-                        )
-                    ),
+                    title: Text(pending.title),
+                    message: Text(pending.message),
                     primaryButton: .default(Text("Use Recording Anyway")) {
-                        prepareCapture(
-                            from: pending.videoURL,
-                            for: pending.panel,
-                            sourceIsPersistent: true,
-                            allowDurationOverride: true
-                        )
+                        if let preparedCapture = pending.preparedCapture {
+                            acceptCapture(preparedCapture)
+                        } else {
+                            prepareCapture(
+                                from: pending.videoURL,
+                                for: pending.panel,
+                                sourceIsPersistent: true,
+                                allowDurationOverride: true
+                            )
+                        }
                     },
                     secondaryButton: .destructive(Text("Retake")) {
-                        try? FileManager.default.removeItem(at: pending.videoURL)
+                        pending.removeTemporaryFiles()
                     }
                 )
             }
@@ -566,6 +615,7 @@ struct DetailedVehicleScanView: View {
         preparationTask?.cancel()
         preparationTask = Task {
             var preparedURL: URL?
+            var preparedFramesToClean: [DetailedScanFrame] = []
             do {
                 let storedURL = sourceIsPersistent
                     ? sourceURL
@@ -587,10 +637,11 @@ struct DetailedVehicleScanView: View {
                     await MainActor.run {
                         isPreparingCapture = false
                         preparationTask = nil
-                        durationOverride = DetailedDurationOverride(
+                        captureOverride = DetailedCaptureOverride(
                             videoURL: storedURL,
                             panel: panel,
-                            durationSeconds: metadata.durationSeconds
+                            durationSeconds: metadata.durationSeconds,
+                            reason: .recordingDuration
                         )
                     }
                     return
@@ -600,25 +651,43 @@ struct DetailedVehicleScanView: View {
                     videoURL: storedURL,
                     durationSeconds: metadata.durationSeconds
                 )
+                preparedFramesToClean = processed.frames
                 try Task.checkCancellation()
 
-                await MainActor.run {
-                    if let previous = captures[panel], previous.videoURL != storedURL {
-                        previous.removeTemporaryVideo()
+                let capture = DetailedPanelCapture(
+                    panel: panel,
+                    previewImage: metadata.preview,
+                    videoURL: storedURL,
+                    durationSeconds: metadata.durationSeconds,
+                    representativeFrames: processed.frames,
+                    qualityAssessment: processed.assessment
+                )
+
+                guard processed.hasDistinctTemporalCoverage else {
+                    guard DetailedScanTemporalOverridePolicy.canOffer(for: processed) else {
+                        throw DetailedScanFrameProcessingError.insufficientTemporalSeparation
                     }
-                    captures[panel] = DetailedPanelCapture(
-                        panel: panel,
-                        previewImage: metadata.preview,
-                        videoURL: storedURL,
-                        durationSeconds: metadata.durationSeconds,
-                        representativeFrames: processed.frames,
-                        qualityAssessment: processed.assessment
-                    )
-                    isPreparingCapture = false
-                    preparationTask = nil
-                    advanceAfterCapture(panel)
+                    await MainActor.run {
+                        isPreparingCapture = false
+                        preparationTask = nil
+                        captureOverride = DetailedCaptureOverride(
+                            videoURL: storedURL,
+                            panel: panel,
+                            durationSeconds: metadata.durationSeconds,
+                            reason: .frameSpacing,
+                            preparedCapture: capture
+                        )
+                    }
+                    preparedFramesToClean.removeAll()
+                    return
                 }
+
+                await MainActor.run {
+                    acceptCapture(capture)
+                }
+                preparedFramesToClean.removeAll()
             } catch is CancellationError {
+                preparedFramesToClean.forEach { $0.removeTemporaryFile() }
                 if let preparedURL {
                     try? FileManager.default.removeItem(at: preparedURL)
                 }
@@ -627,6 +696,7 @@ struct DetailedVehicleScanView: View {
                     preparationTask = nil
                 }
             } catch {
+                preparedFramesToClean.forEach { $0.removeTemporaryFile() }
                 if let preparedURL {
                     try? FileManager.default.removeItem(at: preparedURL)
                 }
@@ -639,6 +709,16 @@ struct DetailedVehicleScanView: View {
         }
     }
 
+    private func acceptCapture(_ capture: DetailedPanelCapture) {
+        if let previous = captures[capture.panel], previous.videoURL != capture.videoURL {
+            previous.removeTemporaryVideo()
+        }
+        captures[capture.panel] = capture
+        isPreparingCapture = false
+        preparationTask = nil
+        advanceAfterCapture(capture.panel)
+    }
+
     private func advanceAfterCapture(_ panel: DetailedVehiclePanel) {
         let completedIndex = DetailedVehicleScanSpecification.panels.firstIndex(of: panel) ?? currentIndex
         guard let next = DetailedVehicleScanSpecification.panels
@@ -648,9 +728,9 @@ struct DetailedVehicleScanView: View {
     }
 
     private func removeAllCaptureFiles() {
-        if let durationOverride {
-            try? FileManager.default.removeItem(at: durationOverride.videoURL)
-            self.durationOverride = nil
+        if let captureOverride {
+            captureOverride.removeTemporaryFiles()
+            self.captureOverride = nil
         }
         for capture in captures.values {
             capture.removeTemporaryVideo()

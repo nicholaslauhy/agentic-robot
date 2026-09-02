@@ -317,6 +317,67 @@ final class agentic_robotTests: XCTestCase {
         )
     }
 
+    func testDetailedFrameTemporalOverrideOnlyAcceptsCompleteQualityCheckedFrames() {
+        let image = makeQualityTestImage(panelIsSharp: true)
+        let frames = (0..<DetailedScanFrameProcessor.representativeFrameCount).map { index in
+            DetailedScanFrame(
+                timestampSeconds: Double(index) * 0.05,
+                image: image,
+                brightness: 0.5,
+                sharpness: 0.04,
+                clippedPixelRatio: 0.01
+            )
+        }
+        let passingAssessment = DetailedScanQualityAssessment(
+            passed: true,
+            usableFrameCount: frames.count,
+            totalFrameCount: frames.count,
+            issues: []
+        )
+
+        XCTAssertTrue(
+            DetailedScanTemporalOverridePolicy.canOffer(
+                for: DetailedScanFrameProcessingResult(
+                    frames: frames,
+                    assessment: passingAssessment,
+                    hasDistinctTemporalCoverage: false
+                )
+            )
+        )
+        XCTAssertFalse(
+            DetailedScanTemporalOverridePolicy.canOffer(
+                for: DetailedScanFrameProcessingResult(
+                    frames: frames,
+                    assessment: passingAssessment,
+                    hasDistinctTemporalCoverage: true
+                )
+            )
+        )
+        XCTAssertFalse(
+            DetailedScanTemporalOverridePolicy.canOffer(
+                for: DetailedScanFrameProcessingResult(
+                    frames: Array(frames.dropLast()),
+                    assessment: passingAssessment,
+                    hasDistinctTemporalCoverage: false
+                )
+            )
+        )
+        XCTAssertFalse(
+            DetailedScanTemporalOverridePolicy.canOffer(
+                for: DetailedScanFrameProcessingResult(
+                    frames: frames,
+                    assessment: DetailedScanQualityAssessment(
+                        passed: false,
+                        usableFrameCount: 2,
+                        totalFrameCount: frames.count,
+                        issues: ["Insufficient image quality"]
+                    ),
+                    hasDistinctTemporalCoverage: false
+                )
+            )
+        )
+    }
+
     @MainActor
     func testDetailedFrameProcessorRejectsTooShortRecording() async throws {
         let videoURL = try await makeTexturedTestVideo(frameCount: 12, frameRate: 15)
