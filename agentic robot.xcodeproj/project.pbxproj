@@ -37,9 +37,19 @@
 		93B5B8852FB36C4300EBEB1B /* agentic robotUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "agentic robotUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		DA6E00000000000000000001 /* Analysis excluded from app */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (analysis,);
+			target = 93B5B86B2FB36C4200EBEB1B /* agentic robot */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		93B5B86E2FB36C4200EBEB1B /* agentic robot */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (DA6E00000000000000000001 /* Analysis excluded from app */,);
+			explicitFolders = (analysis,);
 			path = "agentic robot";
 			sourceTree = "<group>";
 		};

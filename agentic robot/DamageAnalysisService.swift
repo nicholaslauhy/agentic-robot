@@ -1,5 +1,26 @@
 import SwiftUI
 
+enum DamageUploadError: Error {
+    case imageEncodingFailed
+}
+
+struct DamagePresenceDecision: Decodable {
+    let present: Bool
+    let status: String
+}
+
+struct DamagePresenceImage: Decodable, Identifiable {
+    let imageIndex: Int
+    let angleIndex: Int
+    let angle: String
+    let classes: [String: DamagePresenceDecision]
+    var id: Int { imageIndex }
+}
+
+struct DamagePresenceResponse: Decodable {
+    let results: [DamagePresenceImage]
+}
+
 struct DamageAnalysisResponse: Codable {
     let results: [DamageDetection]
 }
@@ -574,11 +595,11 @@ final class DamageAnalysisService {
     /// If the backend database was restarted/deleted or the app is pointed at a
     /// different backend folder, the app can still show the existing benchmark
     /// from the last generated report on this device.
-    func analyzeForPlate(plate: String, images: [UIImage], angleIndices: [Int]? = nil) async throws -> [DamageDetection] {
+    func analyzeForPlate(plate: String, images: [UIImage], angleIndices: [Int]? = nil, largeDamageOnly: Bool = false) async throws -> [DamageDetection] {
         let localBaseline = LocalBaselineCache.load(plate: plate)
 
         do {
-            let compared = try await analyzeCompared(plate: plate, images: images, angleIndices: angleIndices)
+            let compared = try await analyzeCompared(plate: plate, images: images, angleIndices: angleIndices, largeDamageOnly: largeDamageOnly)
 
             if !compared.baseline.isEmpty {
                 print("Backend benchmark found. New: \(compared.results.count), existing: \(compared.baseline.count)")
@@ -610,7 +631,7 @@ final class DamageAnalysisService {
 
             if !localBaseline.isEmpty {
                 print("Compared analysis failed, but local benchmark exists. Falling back to normal analysis + local benchmark:", error)
-                let normalResults = try await analyze(images: images, angleIndices: angleIndices)
+                let normalResults = try await analyze(images: images, angleIndices: angleIndices, largeDamageOnly: largeDamageOnly)
                 let localExisting = makeLocalBaselineDetections(
                     from: localBaseline,
                     images: images
@@ -730,7 +751,7 @@ final class DamageAnalysisService {
         return try decoder.decode(BaselineLookupResponse.self, from: data)
     }
 
-    func analyzeCompared(plate: String, images: [UIImage], angleIndices: [Int]? = nil) async throws -> DamageAnalysisComparedResponse {
+    func analyzeCompared(plate: String, images: [UIImage], angleIndices: [Int]? = nil, largeDamageOnly: Bool = false) async throws -> DamageAnalysisComparedResponse {
         guard let url = BackendConfiguration.endpointURL(
             path: "analyze-damage-compared",
             queryItems: [URLQueryItem(name: "plate", value: PlateNormalizer.normalize(plate))]
@@ -738,7 +759,7 @@ final class DamageAnalysisService {
             throw URLError(.badURL)
         }
 
-        let data = try await uploadImages(images, to: url, angleIndices: angleIndices)
+        let data = try await uploadImages(images, to: url, angleIndices: angleIndices, lossless: largeDamageOnly, damageScope: largeDamageOnly ? "large" : nil)
 
         if let raw = String(data: data, encoding: .utf8) {
             print("Compared damage API raw response:", raw)
@@ -747,12 +768,26 @@ final class DamageAnalysisService {
         return try JSONDecoder().decode(DamageAnalysisComparedResponse.self, from: data)
     }
 
-    func analyze(images: [UIImage], angleIndices: [Int]? = nil) async throws -> [DamageDetection] {
+    func analyzePresence(images: [UIImage], angleIndices: [Int]? = nil) async throws -> [DamagePresenceImage] {
+        guard let url = BackendConfiguration.endpointURL(path: "analyze-damage-presence") else {
+            throw URLError(.badURL)
+        }
+        let data = try await uploadImages(images, to: url, angleIndices: angleIndices, lossless: true)
+        let response = try JSONDecoder().decode(DamagePresenceResponse.self, from: data)
+        guard response.results.count == images.count,
+              Set(response.results.map(\.imageIndex)) == Set(images.indices),
+              response.results.allSatisfy({ $0.classes["scratch"] != nil && $0.classes["dent"] != nil }) else {
+            throw URLError(.cannotParseResponse)
+        }
+        return response.results.sorted { $0.imageIndex < $1.imageIndex }
+    }
+
+    func analyze(images: [UIImage], angleIndices: [Int]? = nil, largeDamageOnly: Bool = false) async throws -> [DamageDetection] {
         guard let url = BackendConfiguration.endpointURL(path: "analyze-damage") else {
             throw URLError(.badURL)
         }
 
-        let data = try await uploadImages(images, to: url, angleIndices: angleIndices)
+        let data = try await uploadImages(images, to: url, angleIndices: angleIndices, lossless: largeDamageOnly, damageScope: largeDamageOnly ? "large" : nil)
 
         if let raw = String(data: data, encoding: .utf8) {
             print("Damage API raw response:", raw)
@@ -851,7 +886,9 @@ final class DamageAnalysisService {
     private func uploadImages(
         _ images: [UIImage],
         to url: URL,
-        angleIndices: [Int]? = nil
+        angleIndices: [Int]? = nil,
+        lossless: Bool = false,
+        damageScope: String? = nil
     ) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -861,6 +898,12 @@ final class DamageAnalysisService {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
         var body = Data()
+
+        if let damageScope {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"damage_scope\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(damageScope)\r\n".data(using: .utf8)!)
+        }
 
         // Send the real scan slot for every file. The backend must not infer
         // left/right/front/rear purely from multipart order, because replacing
@@ -887,11 +930,16 @@ final class DamageAnalysisService {
 
         for (uploadPosition, image) in images.enumerated() {
             let angleIndex = uploadPosition < indices.count ? indices[uploadPosition] : uploadPosition
-            guard let imageData = image.jpegData(compressionQuality: 0.75) else { continue }
+            let normalized = image.htxNormalizedImage()
+            guard let imageData = lossless ? normalized.pngData() : normalized.jpegData(compressionQuality: 0.75) else {
+                throw DamageUploadError.imageEncodingFailed
+            }
+            let fileExtension = lossless ? "png" : "jpg"
+            let mimeType = lossless ? "image/png" : "image/jpeg"
 
             body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"files\"; filename=\"damage_angle_\(angleIndex).jpg\"\r\n".data(using: .utf8)!)
-            body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"files\"; filename=\"damage_angle_\(angleIndex).\(fileExtension)\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
             body.append(imageData)
             body.append("\r\n".data(using: .utf8)!)
         }
@@ -902,6 +950,9 @@ final class DamageAnalysisService {
 
         if let httpResponse = response as? HTTPURLResponse {
             print("Damage API status:", httpResponse.statusCode)
+            guard (200...299).contains(httpResponse.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
         }
 
         return data

@@ -2,7 +2,7 @@
 //  GeminiAngleService.swift
 //  agentic robot
 //
-//  OpenAI-powered vehicle photo validator for Scratch Scan.
+//  SOCLaas-backed vehicle photo validator for Scratch Scan.
 //  Class name kept as GeminiAngleService so existing ScratchScanView calls do not change.
 //
 
@@ -235,7 +235,7 @@ struct GeminiAngleService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = bodyData
-        request.timeoutInterval = 30
+        request.timeoutInterval = 75
         return request
     }
 
@@ -258,7 +258,7 @@ struct GeminiAngleService {
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = parseValidationResponse(from: trimmed, expectedAngle: expectedAngle)
-        debugLog("Raw OpenAI text:\n\(trimmed)\n\nParsed: \(result.debugSummary)")
+        debugLog("Vehicle validation response:\n\(trimmed)\n\nParsed: \(result.debugSummary)")
         DispatchQueue.main.async { completion(result) }
     }
 
@@ -268,7 +268,7 @@ struct GeminiAngleService {
            !detail.isEmpty {
             return detail
         }
-        return "Please check that the backend is running and has OpenAI API credit."
+        return "Please check that the backend is running and its SOCLaas connection is available."
     }
 
     private static func failureResult(expectedAngle: DetectedAngle?, reason: String) -> AngleValidationResult {

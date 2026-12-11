@@ -122,7 +122,7 @@ struct ScratchScanView: View {
             if isSubmittingAnalysis {
                 HTXProcessingProgressOverlay(
                     title: "Analyzing damage…",
-                    message: "Checking all four views for new and existing dents or scratches.",
+                    message: "Checking each photo for scratches and dents.",
                     progress: damageProgress.value,
                     accentColor: HTXTheme.primaryPurple,
                     onCancel: cancelDamageAnalysis
@@ -767,7 +767,7 @@ struct ScratchScanView: View {
 
                 Button {
                     isSubmittingAnalysis = true
-                    damageProgress.start(estimatedDuration: 75)
+                    damageProgress.start(estimatedDuration: 12)
                     let orderedPairs = capturedImages.enumerated().compactMap { slot, image -> (Int, UIImage)? in
                         guard let image else { return nil }
                         return (slot, image)

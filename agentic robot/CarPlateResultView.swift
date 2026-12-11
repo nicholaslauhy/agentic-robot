@@ -19,7 +19,8 @@ struct CarPlateResultView: View {
 
     @State private var isAnalyzing = false
     @State private var analysisErrorMessage: String? = nil
-    @State private var damageDetections: [DamageDetection] = []
+    @State private var damagePresence: [DamagePresenceImage] = []
+    @State private var scanAngleIndices: [Int] = []
     @State private var navigateToDamageResults = false
     @State private var damageAnalysisTask: Task<Void, Never>? = nil
     @StateObject private var damageProgress = HTXProgressTracker()
@@ -175,11 +176,12 @@ struct CarPlateResultView: View {
         }
         .navigationDestination(isPresented: $navigateToDamageResults) {
             if let carType = selectedCarType {
-                DamageAnalysisResultView(
+                DamagePresenceResultView(
                     plate: editablePlate,
                     carType: carType,
-                    detections: damageDetections,
-                    scanImages: scannedImages,
+                    results: damagePresence,
+                    images: scannedImages,
+                    angleIndices: scanAngleIndices,
                     onBackToScratchScan: {
                         navigateToDamageResults = false
                         shouldOpenScratchOnReview = true
@@ -268,7 +270,7 @@ struct CarPlateResultView: View {
 
             HTXProcessingProgressOverlay(
                 title: "Analyzing vehicle damage…",
-                message: "Comparing all vehicle views with previous damage records.",
+                message: "Checking each photo for scratches and dents.",
                 progress: damageProgress.value,
                 accentColor: HTXTheme.primaryPurple,
                 onCancel: cancelDamageAnalysis
@@ -288,11 +290,11 @@ struct CarPlateResultView: View {
 
         isAnalyzing = true
         analysisErrorMessage = nil
-        damageProgress.start(estimatedDuration: 75)
+        damageProgress.start(estimatedDuration: 12)
 
         damageAnalysisTask = Task {
             do {
-                let results = try await damageAnalysisService.analyzeForPlate(plate: editablePlate, images: images, angleIndices: angleIndices)
+                let results = try await damageAnalysisService.analyzePresence(images: images, angleIndices: angleIndices)
                 
                 await MainActor.run {
                     guard !Task.isCancelled else { return }
@@ -301,7 +303,8 @@ struct CarPlateResultView: View {
 
                     damageProgress.completeAnimated {
                         scannedImages = images
-                        damageDetections = results
+                        damagePresence = results
+                        scanAngleIndices = angleIndices
                         isAnalyzing = false
                         damageAnalysisTask = nil
                         finishLoading()
