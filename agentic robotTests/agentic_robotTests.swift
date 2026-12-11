@@ -11,6 +11,36 @@ import XCTest
 @testable import HTX_Inspect
 
 final class agentic_robotTests: XCTestCase {
+    func testMovingPhotoRectanglePastEveryEdgePreservesSize() {
+        let box = CGRect(x: 0.2, y: 0.3, width: 0.45, height: 0.3)
+        let topLeft = PhotoRectangleGeometry.move(box, by: CGSize(width: -2, height: -2))
+        let bottomRight = PhotoRectangleGeometry.move(box, by: CGSize(width: 2, height: 2))
+        XCTAssertEqual(topLeft.origin, .zero)
+        XCTAssertEqual(bottomRight.maxX, 1, accuracy: 0.000001)
+        XCTAssertEqual(bottomRight.maxY, 1, accuracy: 0.000001)
+        XCTAssertEqual(topLeft.size, box.size)
+        XCTAssertEqual(bottomRight.size, box.size)
+    }
+
+    func testResizingPhotoRectangleStopsAtEdgesAndDoesNotCrossOppositeCorner() {
+        let box = CGRect(x: 0.2, y: 0.3, width: 0.45, height: 0.3)
+        let minimum = CGSize(width: 0.01, height: 0.02)
+        for corner in PhotoRectangleCorner.allCases {
+            let outward = CGSize(width: corner.isLeft ? -2 : 2, height: corner.isTop ? -2 : 2)
+            let expanded = PhotoRectangleGeometry.resize(box, corner: corner, by: outward, minimumSize: minimum)
+            let contracted = PhotoRectangleGeometry.resize(
+                box, corner: corner, by: CGSize(width: -outward.width, height: -outward.height), minimumSize: minimum
+            )
+            XCTAssertEqual(corner.point(in: expanded).x, corner.isLeft ? 0 : 1, accuracy: 0.000001)
+            XCTAssertEqual(corner.point(in: expanded).y, corner.isTop ? 0 : 1, accuracy: 0.000001)
+            XCTAssertEqual(contracted.width, minimum.width, accuracy: 0.000001)
+            XCTAssertEqual(contracted.height, minimum.height, accuracy: 0.000001)
+            XCTAssertEqual(corner.isLeft ? contracted.maxX : contracted.minX,
+                           corner.isLeft ? box.maxX : box.minX, accuracy: 0.000001)
+            XCTAssertEqual(corner.isTop ? contracted.maxY : contracted.minY,
+                           corner.isTop ? box.maxY : box.minY, accuracy: 0.000001)
+        }
+    }
 
     override func setUpWithError() throws {
         // Put setup code here. This method is called before the invocation of each test method in the class.
@@ -30,14 +60,19 @@ final class agentic_robotTests: XCTestCase {
         )
     }
 
-    func testDetailedScanHasStableTwelvePanelWalkAround() {
+    func testDetailedScanHasTwelvePanelsInClockwiseWalkAroundOrder() {
         let panels = DetailedVehicleScanSpecification.panels
 
         XCTAssertEqual(panels.count, 12)
         XCTAssertEqual(Set(panels.map(\.id)).count, panels.count)
         XCTAssertEqual(panels.map(\.sequenceNumber), Array(1...12))
-        XCTAssertEqual(panels.first, .frontUpper)
-        XCTAssertEqual(panels.last, .rightFrontQuarter)
+        XCTAssertEqual(panels, [
+            .frontUpper, .frontLower,
+            .rightFrontQuarter, .rightFrontDoor, .rightRearDoor, .rightRearQuarter,
+            .rearUpper, .rearLower,
+            .leftRearQuarter, .leftRearDoor, .leftFrontDoor, .leftFrontQuarter
+        ])
+        XCTAssertEqual(DetailedVehicleScanSpecification.walkAroundAngles, [.front, .rightSide, .rear, .leftSide])
     }
 
     func testEveryDetailedPanelMapsBackToOneOverviewAngle() {
@@ -50,7 +85,7 @@ final class agentic_robotTests: XCTestCase {
     func testCaptureSweepProvidesFiveOrderedViewpoints() {
         XCTAssertEqual(
             DetailedVehicleScanSpecification.capturePoses.map(\.nominalDegrees),
-            [-20, -10, 0, 10, 20]
+            [20, 10, 0, -10, -20]
         )
         XCTAssertFalse(DetailedVehicleScanSpecification.automaticallyEnableTorch)
     }

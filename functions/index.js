@@ -1,10 +1,30 @@
 const {onRequest} = require("firebase-functions/v2/https");
 const {onDocumentCreated} = require("firebase-functions/v2/firestore");
+const {defineSecret, defineString} = require("firebase-functions/params");
 const {initializeApp} = require("firebase-admin/app");
 const {getAuth} = require("firebase-admin/auth");
 const {getFirestore, FieldValue} = require("firebase-admin/firestore");
+const {createRegistrationHandler} = require("./registration-email");
 
 initializeApp();
+
+const brevoSMTPKey = defineSecret("BREVO_SMTP_KEY");
+const brevoSMTPLogin = defineString("BREVO_SMTP_LOGIN");
+const brevoSender = defineString("BREVO_SENDER");
+const registrationRecipient = defineString("REGISTRATION_REQUEST_RECIPIENT");
+
+exports.requestRegistration = onRequest(
+    {secrets: [brevoSMTPKey], maxInstances: 3, timeoutSeconds: 40},
+    createRegistrationHandler({
+      db: getFirestore,
+      smtpConfig: () => ({
+        key: brevoSMTPKey.value(),
+        login: brevoSMTPLogin.value(),
+        sender: brevoSender.value(),
+        recipient: registrationRecipient.value(),
+      }),
+    }),
+);
 
 function sendError(response, status, message) {
   response.status(status).json({error: message});

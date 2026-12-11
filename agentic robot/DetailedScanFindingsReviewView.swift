@@ -27,6 +27,7 @@ private struct DetailedDetectionEditItem: Identifiable {
 struct DetailedScanFindingsReviewView: View {
     let analysisResult: DetailedScanAnalysisBatchResult
     let scanImages: [UIImage]
+    let overviewDetections: [MutableDamageDetection]
     let onComplete: (DetailedScanReviewOutcome) -> Void
     let onBack: () -> Void
 
@@ -42,11 +43,13 @@ struct DetailedScanFindingsReviewView: View {
         findings: [DetailedProjectedDamageFinding],
         analysisResult: DetailedScanAnalysisBatchResult,
         scanImages: [UIImage],
+        overviewDetections: [MutableDamageDetection] = [],
         onComplete: @escaping (DetailedScanReviewOutcome) -> Void,
         onBack: @escaping () -> Void
     ) {
         self.analysisResult = analysisResult
         self.scanImages = scanImages
+        self.overviewDetections = overviewDetections
         self.onComplete = onComplete
         self.onBack = onBack
         _candidates = State(initialValue: findings.map { finding in
@@ -71,6 +74,10 @@ struct DetailedScanFindingsReviewView: View {
 
     private var acceptedCount: Int {
         candidates.filter { decisions[$0.id] == true }.count + manualDetections.count
+    }
+
+    private var referenceDetections: [MutableDamageDetection] {
+        overviewDetections + manualDetections + candidates.filter { decisions[$0.id] == true }.map(\.detection)
     }
 
     var body: some View {
@@ -168,6 +175,7 @@ struct DetailedScanFindingsReviewView: View {
                 scanImage: scanImages.indices.contains(editItem.detection.angleIndex)
                     ? scanImages[editItem.detection.angleIndex]
                     : nil,
+                otherDetections: referenceDetections,
                 onSave: {
                     if let candidateID = editItem.candidateID {
                         manuallyConfirmedProjectionIDs.insert(candidateID)
@@ -180,7 +188,8 @@ struct DetailedScanFindingsReviewView: View {
             DetailedScanZoomViewer(item: item)
         }
         .fullScreenCover(isPresented: $showManualAdd) {
-            AddCaseSheet(scanImages: scanImages, accentColor: HTXTheme.primaryPurple) { detection in
+            AddCaseSheet(scanImages: scanImages, accentColor: HTXTheme.primaryPurple,
+                         existingDetections: referenceDetections) { detection in
                 manualDetections.append(detection)
             }
         }
@@ -236,7 +245,7 @@ struct DetailedScanFindingsReviewView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
@@ -262,7 +271,7 @@ struct DetailedScanFindingsReviewView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(24)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
@@ -305,7 +314,7 @@ struct DetailedScanFindingsReviewView: View {
             }
         }
         .padding(20)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 }
@@ -449,7 +458,7 @@ private struct DetailedFindingReviewCard: View {
             }
         }
         .padding(20)
-        .background(Color(.systemBackground).opacity(0.96))
+        .background(HTXTheme.softPurpleCard)
         .overlay {
             RoundedRectangle(cornerRadius: 18)
                 .stroke(

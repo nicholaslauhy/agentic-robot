@@ -25,24 +25,23 @@ enum VehicleOverviewAngle: Int, CaseIterable, Codable, Identifiable, Sendable {
 // MARK: - Detailed panel sequence
 
 /// Stable identifiers for detailed capture zones. The declaration order is the
-/// recommended walk-around order, beginning at the front and ending at the
-/// right-front corner.
+/// clockwise walk-around order as viewed from above, starting at the front.
 enum DetailedVehiclePanel: String, CaseIterable, Codable, Identifiable, Sendable {
     case frontUpper = "front_upper"
     case frontLower = "front_lower"
 
-    case leftFrontQuarter = "left_front_quarter"
-    case leftFrontDoor = "left_front_door"
-    case leftRearDoor = "left_rear_door"
-    case leftRearQuarter = "left_rear_quarter"
+    case rightFrontQuarter = "right_front_quarter"
+    case rightFrontDoor = "right_front_door"
+    case rightRearDoor = "right_rear_door"
+    case rightRearQuarter = "right_rear_quarter"
 
     case rearUpper = "rear_upper"
     case rearLower = "rear_lower"
 
-    case rightRearQuarter = "right_rear_quarter"
-    case rightRearDoor = "right_rear_door"
-    case rightFrontDoor = "right_front_door"
-    case rightFrontQuarter = "right_front_quarter"
+    case leftRearQuarter = "left_rear_quarter"
+    case leftRearDoor = "left_rear_door"
+    case leftFrontDoor = "left_front_door"
+    case leftFrontQuarter = "left_front_quarter"
 
     var id: String { rawValue }
 
@@ -103,11 +102,11 @@ enum DetailedVehiclePanel: String, CaseIterable, Codable, Identifiable, Sendable
 }
 
 enum DetailedScanCapturePose: String, CaseIterable, Codable, Identifiable, Sendable {
-    case leftOblique = "left_oblique"
-    case slightLeft = "slight_left"
-    case straight = "straight"
-    case slightRight = "slight_right"
     case rightOblique = "right_oblique"
+    case slightRight = "slight_right"
+    case straight = "straight"
+    case slightLeft = "slight_left"
+    case leftOblique = "left_oblique"
 
     var id: String { rawValue }
 
@@ -157,6 +156,9 @@ struct DetailedVehicleScanSpecification {
     static let beginsOnlyAfterOverviewCapture = true
 
     static let panels = DetailedVehiclePanel.allCases
+    static let walkAroundAngles = panels.map(\.overviewAngle).reduce(into: [VehicleOverviewAngle]()) { angles, angle in
+        if angles.last != angle { angles.append(angle) }
+    }
     static let capturePoses = DetailedScanCapturePose.allCases
 
     /// One continuous arc is recorded for each panel. The operator moves around
@@ -176,7 +178,7 @@ struct DetailedVehicleScanSpecification {
     static let targetPanelFrameCoverage = 0.72
 
     static let operatorInstruction =
-        "Move in one slow arc from left-oblique, through straight-on, to right-oblique. Keep the highlighted panel centred and fully visible."
+        "Move in one slow arc from right to left as you face the panel. Keep it centred and fully visible."
 
     static let baselinePolicy: DetailedScanBaselinePolicy = .retainFourOverviewAngles
     static let duplicatePolicy: DetailedScanDuplicatePolicy = .mapToOverviewThenMerge

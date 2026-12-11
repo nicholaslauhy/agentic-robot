@@ -99,6 +99,10 @@ struct ChecklistDamageRegion: Identifiable {
     var isManuallyAdded: Bool
     var severity: String
 
+    fileprivate func referenceBox(color: Color) -> DamageReferenceBox? {
+        normalizedBBox.map { DamageReferenceBox(id: id, bounds: $0, color: color) }
+    }
+
     init(
         id: UUID = UUID(),
         damageType: String,
@@ -1442,6 +1446,11 @@ private struct ChecklistDamageReviewView: View {
         candidates.filter { $0.decision != .rejected }.map(\.region)
     }
 
+    private var manualEditorReferences: [DamageReferenceBox] {
+        session.existingRegions.compactMap { $0.referenceBox(color: HTXTheme.primaryPurple) }
+            + visibleRegions.compactMap { $0.referenceBox(color: .orange) }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -1582,7 +1591,7 @@ private struct ChecklistDamageReviewView: View {
                 }
             }
             .sheet(isPresented: $showManualEditor) {
-                ChecklistManualDamageEditor(image: session.image) { region in
+                ChecklistManualDamageEditor(image: session.image, referenceBoxes: manualEditorReferences) { region in
                     candidates.append(ChecklistDamageCandidate(region: region, decision: .confirmed))
                 }
             }
@@ -1844,6 +1853,7 @@ private struct ChecklistDamageReviewImageViewer: View {
 
 private struct ChecklistManualDamageEditor: View {
     let image: UIImage
+    let referenceBoxes: [DamageReferenceBox]
     let onAdd: (ChecklistDamageRegion) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -1854,7 +1864,7 @@ private struct ChecklistManualDamageEditor: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Choose the damage type, then drag a box tightly around the damaged area.")
+                    Text(normalizedBBox == nil ? "Choose the damage type, then drag a box around the damage." : BoundingBoxOverlayView.adjustmentHint)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .padding(.horizontal)
@@ -1882,7 +1892,8 @@ private struct ChecklistManualDamageEditor: View {
                             image: image,
                             normalizedBBox: $normalizedBBox,
                             accentColor: .orange,
-                            isInteractive: true
+                            isInteractive: true,
+                            referenceBoxes: referenceBoxes
                         )
                         .frame(
                             width: canvas.size.width,
@@ -1913,7 +1924,7 @@ private struct ChecklistManualDamageEditor: View {
                                         .stroke(HTXTheme.primaryPurple.opacity(0.25), lineWidth: 1)
                                 )
 
-                            Text("This is the damage close-up that will be attached. Draw again above to replace the boundary.")
+                            Text("This damage close-up will be attached.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
@@ -1937,6 +1948,12 @@ private struct ChecklistManualDamageEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                }
+                if normalizedBBox != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        ClearPhotoRectangleButton { normalizedBBox = nil }
+                    }
+                    ToolbarSpacer(.fixed, placement: .confirmationAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {

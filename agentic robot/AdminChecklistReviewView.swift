@@ -303,7 +303,7 @@ struct AdminChecklistReviewView: View {
             }
         }
         .padding(12)
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(accent.opacity(0.18), lineWidth: 1))
         .padding(.horizontal)
@@ -509,7 +509,7 @@ private struct AdminChecklistRow: View {
             }
         }
         .padding(14)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(record.status.color.opacity(0.14), lineWidth: 1))
     }
@@ -517,8 +517,8 @@ private struct AdminChecklistRow: View {
 
 // MARK: - Review Detail
 
-private struct AdminChecklistReviewDetail: View {
-    let record: AdminChecklistRecord
+struct AdminChecklistReviewDetail: View {
+    private let record: AdminChecklistRecord
     let onSaved: () -> Void
 
     @EnvironmentObject private var auth: AuthViewModel
@@ -542,7 +542,7 @@ private struct AdminChecklistReviewDetail: View {
 
     private let accent = Color(red: 0.08, green: 0.50, blue: 0.30)
 
-    init(record: AdminChecklistRecord, onSaved: @escaping () -> Void) {
+    fileprivate init(record: AdminChecklistRecord, onSaved: @escaping () -> Void) {
         self.record = record
         self.onSaved = onSaved
         _reviewStatus = State(initialValue: record.status)
@@ -553,9 +553,27 @@ private struct AdminChecklistReviewDetail: View {
         )
     }
 
+    init(document: RawReportDocument, onSaved: @escaping () -> Void) {
+        let entry = document.entry
+        let raw = document.raw
+        self.init(record: AdminChecklistRecord(
+            id: document.id,
+            reportNo: entry.reportNo,
+            plate: entry.plate,
+            carType: entry.carType,
+            driverName: raw["driverName"] as? String ?? entry.generatedBy,
+            createdAt: entry.createdAt,
+            detectionCount: entry.detectionCount,
+            status: ChecklistAdminReviewStatus(firestoreData: raw),
+            raw: raw
+        ), onSaved: onSaved)
+    }
+
     private var data: [String: Any] { record.raw }
     private var bodyworkAllInOrder: Bool { data["bodyworkAllInOrder"] as? Bool ?? true }
-    private var equipment: [String] { data["equipment"] as? [String] ?? [] }
+    private var equipment: Set<String> {
+        Set((data["equipment"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+    }
 
     var body: some View {
         NavigationStack {
@@ -636,6 +654,7 @@ private struct AdminChecklistReviewDetail: View {
                 Text(decisionDialogMessage(for: decision))
             }
         }
+        .requiresRole(.admin)
     }
 
     private var detailHeader: some View {
@@ -651,7 +670,7 @@ private struct AdminChecklistReviewDetail: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 22)
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .padding(.horizontal)
     }
@@ -694,6 +713,18 @@ private struct AdminChecklistReviewDetail: View {
             adminDetailRow("Work Contact", data["workContact"] as? String ?? "-")
             Divider().padding(.horizontal, 16)
             adminDetailRow("Submitted", record.dateText)
+            if let date = data["date"] as? String, !date.isEmpty {
+                Divider().padding(.horizontal, 16)
+                adminDetailRow("Checklist Date", date)
+            }
+            if let time = data["time"] as? String, !time.isEmpty {
+                Divider().padding(.horizontal, 16)
+                adminDetailRow("Checklist Time", time)
+            }
+            if let generatedBy = data["generatedBy"] as? String, !generatedBy.isEmpty, generatedBy != record.driverName {
+                Divider().padding(.horizontal, 16)
+                adminDetailRow("Submitted By", generatedBy)
+            }
         }
     }
 
@@ -711,7 +742,9 @@ private struct AdminChecklistReviewDetail: View {
 
     private var checklistCard: some View {
         adminSection(title: "Checklist Summary", icon: "checklist") {
-            adminDetailRow("Equipment Recorded", equipment.isEmpty ? "None" : "\(equipment.count) item\(equipment.count == 1 ? "" : "s")")
+            ForEach(VehicleEquipment.allCases) { item in
+                ChecklistStatusRow(title: item.rawValue, isChecked: equipment.contains(item.rawValue), accent: accent)
+            }
             Divider().padding(.horizontal, 16)
             adminDetailRow("Body Work", bodyworkAllInOrder ? "All in order" : "Defects noted")
             if let details = data["bodyworkDetails"] as? String, !details.isEmpty {
@@ -959,6 +992,7 @@ private struct AdminChecklistReviewDetail: View {
     }
 
     private func saveDecision(_ status: ChecklistAdminReviewStatus) {
+        guard auth.isAdmin, !isSaving else { return }
         guard reviewStatus == .pending else {
             saveError = "This checklist already has a final administrator decision."
             pendingDecision = nil
@@ -982,27 +1016,41 @@ private struct AdminChecklistReviewDetail: View {
                 : (status == .escalationRequired ? "awaiting_np299" : "not_approved")
         ]
 
-        Firestore.firestore()
-            .collection("seccom_checklists")
-            .document(record.id)
-            .setData(payload, merge: true) { error in
-                DispatchQueue.main.async {
-                    isSaving = false
-                    if let error {
-                        saveError = "Could not save the administrator decision: \(error.localizedDescription)"
-                        return
-                    }
-                    reviewStatus = status
-                    reviewedByName = auth.currentUsername
-                    reviewedAt = Date()
-                    onSaved()
-                    if status == .escalationRequired {
-                        openNP299Workflow()
-                    } else {
-                        dismiss()
-                    }
+        let database = Firestore.firestore()
+        let reference = database.collection("seccom_checklists").document(record.id)
+        database.runTransaction({ transaction, errorPointer in
+            do {
+                let snapshot = try transaction.getDocument(reference)
+                guard let data = snapshot.data(),
+                      ChecklistAdminReviewStatus(firestoreData: data) == .pending else {
+                    errorPointer?.pointee = NSError(domain: "ChecklistFollowUp", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "This checklist has already been reviewed or removed. Reopen it to refresh its status."
+                    ])
+                    return nil
+                }
+                transaction.updateData(payload, forDocument: reference)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }, completion: { _, error in
+            DispatchQueue.main.async {
+                isSaving = false
+                if let error {
+                    saveError = "Could not save the administrator decision: \(error.localizedDescription)"
+                    return
+                }
+                reviewStatus = status
+                reviewedByName = auth.currentUsername
+                reviewedAt = Date()
+                onSaved()
+                if status == .escalationRequired {
+                    openNP299Workflow()
+                } else {
+                    dismiss()
                 }
             }
+        })
     }
 
     private func openNP299Workflow() {
@@ -1106,7 +1154,16 @@ private struct AdminChecklistReviewDetail: View {
     private func loadDamagePhotos() {
         guard loadedPhotos.isEmpty, !isLoadingPhotos else { return }
         let metadata = damagePhotoMetadata()
-        guard !metadata.isEmpty else { return }
+        if metadata.isEmpty {
+            loadedPhotos = (data["damageImagesBase64"] as? [String] ?? []).enumerated().compactMap { index, encoded in
+                guard let imageData = Data(base64Encoded: encoded), let image = UIImage(data: imageData) else { return nil }
+                return LoadedAdminDamagePhoto(image: image, metadata: AdminDamagePhotoMetadata(
+                    storagePath: "", angle: "Damage Photo \(index + 1)", angleIndex: min(index, 3),
+                    guideVehicleType: nil, regions: []
+                ))
+            }
+            return
+        }
 
         isLoadingPhotos = true
         photoError = nil
@@ -1219,7 +1276,7 @@ private struct AdminChecklistReviewDetail: View {
                 .padding(.bottom, 10)
             content()
         }
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.12), lineWidth: 1))
         .padding(.horizontal)

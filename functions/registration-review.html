@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review account request · HTX Inspect</title>
+  <style>
+    body { margin: 0; color: #18151b; background: #fff; font: 16px/1.55 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+    main { max-width: 26rem; margin: 14vh auto 2rem; padding: 0 1.5rem; }
+    h1 { font-size: 1.75rem; line-height: 1.2; }
+    p { color: #59545e; }
+    a, button { font: inherit; }
+    a { display: block; border-radius: 8px; padding: .75rem 1rem; text-align: center; background: #57188d; color: #fff; text-decoration: none; font-weight: 600; }
+    button { border: 0; padding: 0; color: #57188d; background: none; text-decoration: underline; cursor: pointer; }
+    textarea { display: block; box-sizing: border-box; width: 100%; padding: .5rem; margin-top: .75rem; font: inherit; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Review account request</h1>
+    <p id="status" role="status">This request link is incomplete. Open it from the original email.</p>
+    <section id="actions" hidden>
+      <a id="open-app">Open HTX Inspect</a>
+      <p>If the app doesn’t open, copy the link and use <strong>Paste request link</strong> in Manage Accounts.</p>
+      <button id="copy-link" type="button">Copy request link</button>
+      <label id="manual-copy" hidden>Request link<textarea id="link-text" readonly rows="3"></textarea></label>
+    </section>
+  </main>
+  <script>
+  (() => {
+    const fields = new URLSearchParams(location.hash.slice(1));
+    const name = fields.get("name")?.trim();
+    const email = fields.get("email")?.trim();
+    const status = document.getElementById("status");
+    if (fields.size === 2 && name && Array.from(name).length <= 120 && !/\p{Cc}/u.test(name) &&
+        email && email.length <= 254 && /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(email)) {
+      const appURL = `htx-inspect://registration/review?name=${encodeURIComponent(name)}&email=${encodeURIComponent(email)}`;
+      document.getElementById("open-app").href = appURL;
+      document.getElementById("actions").hidden = false;
+      status.textContent = "Open HTX Inspect on this device and sign in as an administrator to review the request.";
+      document.getElementById("copy-link").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(appURL);
+          status.textContent = "Request link copied.";
+        } catch {
+          document.getElementById("manual-copy").hidden = false;
+          const field = document.getElementById("link-text");
+          field.value = appURL;
+          field.select();
+        }
+      });
+    }
+  })();
+  </script>
+</body>
+</html>

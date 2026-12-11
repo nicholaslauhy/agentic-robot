@@ -260,15 +260,6 @@ class MutableDamageDetection: ObservableObject, Identifiable {
 
 // MARK: - Result List View
 
-private struct DetailedScanWorkflowPresentation: Identifiable {
-    let id = UUID()
-}
-
-private enum DamageSummaryDestination {
-    case detailedScan
-    case reportDetails
-}
-
 struct DamageAnalysisResultView: View {
 
     let plate: String
@@ -289,8 +280,8 @@ struct DamageAnalysisResultView: View {
     @State private var isGeneratingReport = false
     @State private var showIncidentStageOne = false
     @State private var showDamageSummaryReview = false
-    @State private var pendingSummaryDestination: DamageSummaryDestination?
-    @State private var detailedScanWorkflow: DetailedScanWorkflowPresentation?
+    @State private var showDetailedScan = false
+    @State private var openReportAfterSummary = false
     @State private var openReportAfterDetailedScan = false
 
     // The 4 angle images passed from ScratchScanView
@@ -499,7 +490,8 @@ struct DamageAnalysisResultView: View {
             BoundingBoxEditorSheet(
                 detection: detection,
                 accentColor: HTXTheme.primaryPurple,
-                scanImage: detection.angleIndex < scanImages.count ? scanImages[detection.angleIndex] : nil
+                scanImage: scanImages.indices.contains(detection.angleIndex) ? scanImages[detection.angleIndex] : nil,
+                otherDetections: mutableDetections
             )
         }
         // ── Add Case screen ───────────────────────────────────────────────────
@@ -507,7 +499,8 @@ struct DamageAnalysisResultView: View {
         .fullScreenCover(isPresented: $showAddCase) {
             AddCaseSheet(
                 scanImages: scanImages,
-                accentColor: HTXTheme.primaryPurple
+                accentColor: HTXTheme.primaryPurple,
+                existingDetections: mutableDetections
             ) { newDetection in
                 mutableDetections.insert(newDetection, at: 0)
             }
@@ -524,40 +517,26 @@ struct DamageAnalysisResultView: View {
                 existingDetections: existingDamageDetections,
                 scanImages: scanImages,
                 onBack: { showDamageSummaryReview = false },
-                onStartDetailedScan: {
-                    pendingSummaryDestination = .detailedScan
-                    showDamageSummaryReview = false
-                },
-                onSkipDetailedScan: {
-                    pendingSummaryDestination = .reportDetails
-                    showDamageSummaryReview = false
-                }
+                onStartDetailedScan: { showDetailedScan = true },
+                onSkipDetailedScan: dismissSummaryForReport
             )
-        }
-        .fullScreenCover(
-            item: $detailedScanWorkflow,
-            onDismiss: continueAfterDetailedScan
-        ) { _ in
-            DetailedScanWorkflowView(
-                plate: plate,
-                carType: carType,
-                overviewImages: scanImages,
-                onCancel: {
-                    detailedScanWorkflow = nil
-                },
-                onContinueWithoutResults: {
-                    openReportAfterDetailedScan = true
-                    detailedScanWorkflow = nil
-                },
-                onComplete: { outcome in
-                    mutableDetections = DetailedFindingIntegrator.integrating(
-                        existing: mutableDetections,
-                        outcome: outcome
-                    )
-                    openReportAfterDetailedScan = true
-                    detailedScanWorkflow = nil
-                }
-            )
+            .fullScreenCover(isPresented: $showDetailedScan, onDismiss: continueAfterDetailedScan) {
+                DetailedScanWorkflowView(
+                    plate: plate,
+                    carType: carType,
+                    overviewImages: scanImages,
+                    overviewDetections: mutableDetections,
+                    onCancel: { showDetailedScan = false },
+                    onContinueWithoutResults: dismissDetailedScanForReport,
+                    onComplete: { outcome in
+                        mutableDetections = DetailedFindingIntegrator.integrating(
+                            existing: mutableDetections,
+                            outcome: outcome
+                        )
+                        dismissDetailedScanForReport()
+                    }
+                )
+            }
         }
         // ── Report details flow ───────────────────────────────────────────────
         .fullScreenCover(isPresented: $showIncidentStageOne) {
@@ -586,20 +565,25 @@ struct DamageAnalysisResultView: View {
     }
 
     private func continueAfterDamageSummary() {
-        guard let destination = pendingSummaryDestination else { return }
-        pendingSummaryDestination = nil
-        switch destination {
-        case .detailedScan:
-            detailedScanWorkflow = DetailedScanWorkflowPresentation()
-        case .reportDetails:
-            showIncidentStageOne = true
-        }
+        guard openReportAfterSummary else { return }
+        openReportAfterSummary = false
+        showIncidentStageOne = true
+    }
+
+    private func dismissDetailedScanForReport() {
+        openReportAfterDetailedScan = true
+        showDetailedScan = false
     }
 
     private func continueAfterDetailedScan() {
         guard openReportAfterDetailedScan else { return }
         openReportAfterDetailedScan = false
-        showIncidentStageOne = true
+        dismissSummaryForReport()
+    }
+
+    private func dismissSummaryForReport() {
+        openReportAfterSummary = true
+        showDamageSummaryReview = false
     }
 }
 
@@ -1511,132 +1495,19 @@ struct DamageDetailSheet: View {
 
 // MARK: - Bounding Box Overlay View
 
-/// Shows an image with an orange bounding box drawn on it.
-/// When isInteractive = false it is read-only. When true a draw gesture replaces the box.
-/// The drag gesture is strictly clamped to the image bounds — drawing outside is impossible.
-struct BoundingBoxOverlayView: View {
-    let image: UIImage
-    @Binding var normalizedBBox: CGRect?
-    let accentColor: Color
-    var isInteractive: Bool
+struct DamageReferenceBox: Identifiable {
+    let id: UUID
+    let bounds: CGRect
+    let color: Color
+}
 
-    @State private var currentDrag: CGRect? = nil
-
-    var body: some View {
-        // Use a fixed aspect-ratio frame so the rendered image size is exactly known.
-        GeometryReader { geo in
-            let imageRect = fittedImageRect(in: geo.size)
-
-            ZStack(alignment: .topLeading) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: imageRect.width, height: imageRect.height)
-                    .position(x: imageRect.midX, y: imageRect.midY)
-
-                // Overlay: in-progress drag OR committed bbox, both in screen coords
-                if let screenRect = currentDrag ?? normalizedBBox.map({ denorm($0, imageRect: imageRect) }) {
-                    Rectangle()
-                        .stroke(Color.orange, lineWidth: 2.5)
-                        .frame(width: screenRect.width, height: screenRect.height)
-                        .offset(x: screenRect.minX, y: screenRect.minY)
-                        .allowsHitTesting(false)
-                }
-            }
-            // Only attach gesture to the actual image area, not the full GeometryReader frame
-            .contentShape(
-                Rectangle()
-                    .path(in: imageRect)   // hit-test region == image only
-            )
-            .gesture(
-                isInteractive
-                ? DragGesture(minimumDistance: 4, coordinateSpace: .local)
-                    .onChanged { val in
-                        let rect = clampedRect(from: val.startLocation,
-                                              to: val.location,
-                                              within: imageRect)
-                        currentDrag = rect
-                    }
-                    .onEnded { val in
-                        let rect = clampedRect(from: val.startLocation,
-                                              to: val.location,
-                                              within: imageRect)
-                        normalizedBBox = normalize(rect, imageRect: imageRect)
-
-                        // IMPORTANT:
-                        // Do not keep the screen-space drag rectangle after the drag ends.
-                        // When normalizedBBox becomes non-nil, the preview below appears and
-                        // the layout can change. If currentDrag stays set, SwiftUI keeps drawing
-                        // the old screen-space rectangle using the old image size/position, so
-                        // the first box appears shifted/wrong. Clearing it forces the overlay to
-                        // redraw from normalizedBBox in the new layout.
-                        currentDrag = nil
-                    }
-                : nil
-            )
-        }
-        .aspectRatio(image.size, contentMode: .fit)
-    }
-
-    // ── Helpers ───────────────────────────────────────────────────────────────
-
-    /// The rect (in the GeometryReader's coordinate space) that the image actually occupies.
-    /// scaledToFit centres the image horizontally and/or vertically within the container.
-    private func fittedImageRect(in containerSize: CGSize) -> CGRect {
-        let imgAspect = image.size.width / image.size.height
-        let conAspect = containerSize.width / containerSize.height
-        let imgW: CGFloat
-        let imgH: CGFloat
-        if imgAspect > conAspect {
-            // Image is wider relative to container → fit by width
-            imgW = containerSize.width
-            imgH = containerSize.width / imgAspect
-        } else {
-            // Image is taller relative to container → fit by height
-            imgH = containerSize.height
-            imgW = containerSize.height * imgAspect
-        }
-        let originX = (containerSize.width  - imgW) / 2
-        let originY = (containerSize.height - imgH) / 2
-        return CGRect(x: originX, y: originY, width: imgW, height: imgH)
-    }
-
-    /// Clamps both points to imageRect then returns the normalised (minX,minY,w,h) screen rect.
-    private func clampedRect(from start: CGPoint, to end: CGPoint, within bounds: CGRect) -> CGRect {
-        let clamp = { (pt: CGPoint) -> CGPoint in
-            CGPoint(
-                x: min(max(pt.x, bounds.minX), bounds.maxX),
-                y: min(max(pt.y, bounds.minY), bounds.maxY)
-            )
-        }
-        let s = clamp(start)
-        let e = clamp(end)
-        return CGRect(
-            x: min(s.x, e.x),
-            y: min(s.y, e.y),
-            width:  abs(e.x - s.x),
-            height: abs(e.y - s.y)
-        )
-    }
-
-    /// Convert normalised (0–1 within image) bbox → screen coords within imageRect.
-    private func denorm(_ rect: CGRect, imageRect: CGRect) -> CGRect {
-        CGRect(
-            x: imageRect.minX + rect.minX * imageRect.width,
-            y: imageRect.minY + rect.minY * imageRect.height,
-            width:  rect.width  * imageRect.width,
-            height: rect.height * imageRect.height
-        )
-    }
-
-    /// Convert screen rect (within imageRect) → normalised (0–1 within image).
-    private func normalize(_ rect: CGRect, imageRect: CGRect) -> CGRect {
-        CGRect(
-            x: (rect.minX - imageRect.minX) / imageRect.width,
-            y: (rect.minY - imageRect.minY) / imageRect.height,
-            width:  rect.width  / imageRect.width,
-            height: rect.height / imageRect.height
-        )
+private func referenceBoxes(on angleIndex: Int, from detections: [MutableDamageDetection],
+                            excluding excludedID: UUID? = nil) -> [DamageReferenceBox] {
+    detections.compactMap { detection in
+        guard detection.angleIndex == angleIndex, detection.id != excludedID,
+              let box = detection.normalizedBBox, box.width > 0, box.height > 0 else { return nil }
+        return DamageReferenceBox(id: detection.id, bounds: box,
+                                  color: detection.isBaseline ? HTXTheme.primaryPurple : .orange)
     }
 }
 
@@ -1648,6 +1519,7 @@ struct BoundingBoxEditorSheet: View {
     /// The full original scan photo for this angle — used as both the drawing
     /// canvas and the crop source. Falls back to cleanContextImage if nil.
     let scanImage: UIImage?
+    var otherDetections: [MutableDamageDetection] = []
     /// Called only after the user explicitly commits a valid box with Done.
     /// Detailed-scan projections use this acknowledgement to prevent an
     /// unverified backend location from being accepted silently.
@@ -1663,6 +1535,10 @@ struct BoundingBoxEditorSheet: View {
 
     /// The image the user draws on — always the full car photo.
     private var canvasImage: UIImage? { scanImage ?? detection.cleanContextImage ?? detection.contextImage }
+    private var otherBoxes: [DamageReferenceBox] {
+        guard scanImage != nil else { return [] }
+        return referenceBoxes(on: detection.angleIndex, from: otherDetections, excluding: detection.id)
+    }
 
     var body: some View {
         NavigationStack {
@@ -1701,7 +1577,7 @@ struct BoundingBoxEditorSheet: View {
                             .font(.headline)
                             .padding(.horizontal)
 
-                        Text("Drag on the image to draw the boundary around the damage area.")
+                        Text(pendingBBox == nil ? "Drag on the image to draw the boundary around the damage area." : BoundingBoxOverlayView.adjustmentHint)
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -1712,7 +1588,8 @@ struct BoundingBoxEditorSheet: View {
                                 image: img,
                                 normalizedBBox: $pendingBBox,
                                 accentColor: .orange,
-                                isInteractive: true
+                                isInteractive: true,
+                                referenceBoxes: otherBoxes
                             )
                             .frame(maxWidth: .infinity)
                             .frame(height: max(430, UIApplication.shared.htxActiveWindowBounds.height * 0.65))
@@ -1740,10 +1617,6 @@ struct BoundingBoxEditorSheet: View {
                                 .padding(.horizontal)
                                 .padding(.top, 10)
 
-                                Text("Boundary drawn. Draw again to replace it.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .padding(.horizontal)
                             } else {
                                 Text("No boundary drawn yet.")
                                     .font(.caption)
@@ -1805,8 +1678,8 @@ struct BoundingBoxEditorSheet: View {
                     .disabled(pendingBBox == nil || pendingDamageType.isEmpty)
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Clear Box") { pendingBBox = nil }
-                        .foregroundColor(.red)
+                    ClearPhotoRectangleButton { pendingBBox = nil }
+                        .disabled(pendingBBox == nil)
                 }
             }
         }
@@ -1825,6 +1698,7 @@ private let damageTypes = [
 struct AddCaseSheet: View {
     let scanImages: [UIImage]
     let accentColor: Color
+    var existingDetections: [MutableDamageDetection] = []
     var onAdd: (MutableDamageDetection) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -1857,6 +1731,12 @@ struct AddCaseSheet: View {
                     }
                 }
                 if step == 1 {
+                    if normalizedBBox != nil {
+                        ToolbarItem(placement: .confirmationAction) {
+                            ClearPhotoRectangleButton { normalizedBBox = nil }
+                        }
+                        ToolbarSpacer(.fixed, placement: .confirmationAction)
+                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Add Case") {
                             let angleName  = angleNames[selectedAngleIndex]
@@ -1989,10 +1869,11 @@ struct AddCaseSheet: View {
 
     // ── Step 1: Draw bounding box ─────────────────────────────────────────────
     private var drawStep: some View {
-        GeometryReader { geo in
+        let otherBoxes = referenceBoxes(on: selectedAngleIndex, from: existingDetections)
+        return GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 12) {
-                    Text("Drag on the vehicle photo to draw the orange boundary around the damage.")
+                    Text(normalizedBBox == nil ? "Drag on the vehicle photo to outline the damage." : BoundingBoxOverlayView.adjustmentHint)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -2005,17 +1886,21 @@ struct AddCaseSheet: View {
                             image: img,
                             normalizedBBox: $normalizedBBox,
                             accentColor: .orange,
-                            isInteractive: true
+                            isInteractive: true,
+                            referenceBoxes: otherBoxes
                         )
                         .frame(maxWidth: .infinity)
                         .frame(height: max(430, geo.size.height * 0.72))
                         .background(Color.black.opacity(0.04))
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                         .padding(.horizontal)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Damage box drawing area")
+                        .accessibilityIdentifier("damage-case-box-canvas")
 
                         HStack(spacing: 10) {
                             if normalizedBBox != nil {
-                                Label("Boundary set. Drag again to replace it.", systemImage: "checkmark.circle.fill")
+                                Label("Boundary set", systemImage: "checkmark.circle.fill")
                                     .foregroundColor(.green)
                             } else {
                                 Label("No boundary drawn yet.", systemImage: "exclamationmark.circle")
@@ -2024,10 +1909,6 @@ struct AddCaseSheet: View {
 
                             Spacer()
 
-                            if normalizedBBox != nil {
-                                Button("Clear") { normalizedBBox = nil }
-                                    .foregroundColor(.red)
-                            }
                         }
                         .font(.caption)
                         .padding(.horizontal)
@@ -3059,6 +2940,8 @@ struct PoliceReportStageOneView: View {
     @Binding var isPresented: Bool
 
     @State private var details = PoliceReportStageOneDetails()
+    @State private var informantAddress = NP299AddressEntry()
+    @State private var customOccupation = false
     @State private var dateOfBirthValue = Calendar.current.date(byAdding: .year, value: -25, to: Date()) ?? Date()
     @State private var incidentDateTimeValue = Date()
     @State private var showStageTwo = false
@@ -3163,9 +3046,11 @@ struct PoliceReportStageOneView: View {
     private var validationIssues: [String] {
         var issues: [String] = []
         if isBlank(details.nameOfInformant) { issues.append("Name of Informant") }
-        if isBlank(details.address) { issues.append("Address") }
+        if informantAddress.address == nil { issues.append("Select a residential address") }
+        else if informantAddress.formatted == nil { issues.append("Enter a valid floor and unit") }
         if isBlank(details.contactNumber) { issues.append("Contact Number") }
         if isBlank(details.nationality) { issues.append("Nationality") }
+        if customOccupation && isBlank(details.occupation) { issues.append("Enter the occupation or clear the selection") }
         if isBlank(details.sex) { issues.append("Sex") }
         if isBlank(details.age) { issues.append("Age") }
         if isBlank(details.race) { issues.append("Race") }
@@ -3198,7 +3083,7 @@ struct PoliceReportStageOneView: View {
                     )
                     reportTextField("Vide Report No.", text: $details.videReportNo, placeholder: "Leave blank if not available")
                     reportTextField("Name of Informant", text: $details.nameOfInformant, placeholder: "Enter full name", required: true)
-                    reportTextField("Address", text: $details.address, placeholder: "Enter address", axis: .vertical, required: true)
+                    NP299LocationField(address: $informantAddress, incident: $details.locationOfIncident, residentialOnly: true)
                     VStack(alignment: .leading, spacing: 6) {
 
                         reportTextField(
@@ -3282,8 +3167,22 @@ struct PoliceReportStageOneView: View {
                             validationText("Invalid email address.")
                         }
                     }
-                    reportTextField("Nationality", text: $details.nationality, placeholder: "Enter nationality", required: true)
-                    reportTextField("Occupation", text: $details.occupation, placeholder: "Enter occupation")
+                    NP299ChoiceField(title: "Nationality", options: NP299Choices.nationalities, selected: details.nationality, required: true) {
+                        details.nationality = $0
+                    }
+                    NP299ChoiceField(title: "Occupation", options: NP299Choices.occupations,
+                                     selected: customOccupation ? "Others" : details.occupation, allowsOther: true) { choice in
+                        if choice == "Others" {
+                            if !customOccupation { details.occupation = "" }
+                            customOccupation = true
+                        } else {
+                            customOccupation = false
+                            details.occupation = choice
+                        }
+                    }
+                    if customOccupation {
+                        reportTextField("Occupation details", text: $details.occupation, placeholder: "Enter occupation", required: true)
+                    }
 
                     dropdownField(
                         "Sex",
@@ -3337,14 +3236,16 @@ struct PoliceReportStageOneView: View {
                         required: true
                     )
                     reportTextField("Institution/School Name", text: $details.institutionSchoolName, placeholder: "Enter institution/school, if any")
-                    reportTextField("Language", text: $details.language, placeholder: "Enter language", required: true)
+                    NP299ChoiceField(title: "Language", options: NP299Choices.languages, selected: details.language, required: true) {
+                        details.language = $0
+                    }
                     dateTimePickerField(
                         "Date/Time of Incident",
                         date: $incidentDateTimeValue,
                         output: $details.dateTimeOfIncident,
                         required: true
                     )
-                    reportTextField("Location of Incident", text: $details.locationOfIncident, placeholder: "Enter location", axis: .vertical, required: true)
+                    NP299LocationField(address: $informantAddress, incident: $details.locationOfIncident, residentialOnly: false)
                 }
 
                 Section {
@@ -3359,6 +3260,8 @@ struct PoliceReportStageOneView: View {
                         details.dateOfBirth = PoliceReportFormFormatter.dobDisplay(from: dateOfBirthValue)
                         details.dateTimeOfIncident = PoliceReportFormFormatter.reportDateTimeDisplay(from: incidentDateTimeValue)
                         if validationIssues.isEmpty {
+                            details.address = informantAddress.formatted ?? ""
+                            details.occupation = details.occupation.trimmingCharacters(in: .whitespacesAndNewlines)
                             showRequiredFieldErrors = false
                             showStageTwo = true
                         } else {
@@ -4405,7 +4308,7 @@ struct PoliceReportReviewView: View {
 
             content()
         }
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16)

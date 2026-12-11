@@ -2,8 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.htx.agentic-robot.registration</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>htx-inspect</string>
+			</array>
+		</dict>
+	</array>
 	<key>HTXBackendBaseURL</key>
 	<string>http://localhost:8000</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to the vehicle inspection server on your local network to analyse inspection photos.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access is used to photograph vehicles and record guided vehicle-panel inspections.</string>
 	<key>NSMicrophoneUsageDescription</key>

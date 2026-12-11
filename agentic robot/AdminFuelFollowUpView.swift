@@ -237,7 +237,7 @@ struct AdminFuelFollowUpView: View {
             }
         }
         .padding(12)
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(accent.opacity(0.22), lineWidth: 1))
         .padding(.horizontal)
@@ -349,7 +349,7 @@ struct AdminFuelFollowUpView: View {
             }
         }
         .padding(14)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(status.color.opacity(0.14), lineWidth: 1))
     }

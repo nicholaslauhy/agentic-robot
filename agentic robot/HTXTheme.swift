@@ -274,26 +274,18 @@ struct HTXLogoView: View {
 
 
 // MARK: - Subtle HTX Styling Helpers
-// These are meant for the post-login screens: light, readable iOS UI with a small HTX purple accent.
 extension HTXTheme {
     static let primaryPurple = Color(red: 0.36, green: 0.10, blue: 0.58)
-    static let secondaryPurple = Color(red: 0.52, green: 0.18, blue: 0.72)
-    static let softPurpleBackground = Color(red: 0.985, green: 0.970, blue: 1.000)
-    static let softPurpleCard = Color(red: 0.995, green: 0.985, blue: 1.000)
-    static let softPurpleBorder = Color(red: 0.36, green: 0.10, blue: 0.58).opacity(0.16)
+    static let secondaryPurple = Color(red: 0.49, green: 0.16, blue: 0.68)
+    static let softPurpleCard = Color(red: 0.95, green: 0.94, blue: 0.97)
+    static let softPurpleBorder = primaryPurple.opacity(0.24)
+    static let softPurpleControl = primaryPurple.opacity(0.10)
+    static let selectedPurpleControl = primaryPurple.opacity(0.18)
 }
 
 struct SubtleHTXBackground: View {
     var body: some View {
-        ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
-            LinearGradient(
-                colors: [HTXTheme.primaryPurple.opacity(0.16), HTXTheme.softPurpleBackground.opacity(0.55), .clear],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-        }
+        Color(.systemBackground).ignoresSafeArea()
     }
 }
 
@@ -335,9 +327,8 @@ struct SubtleHTXCardModifier: ViewModifier {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(HTXTheme.softPurpleBorder, lineWidth: 1)
+                    .strokeBorder(HTXTheme.softPurpleBorder, lineWidth: 1)
             )
-            .shadow(color: HTXTheme.primaryPurple.opacity(0.06), radius: 8, x: 0, y: 4)
     }
 }
 
@@ -352,7 +343,6 @@ struct SubtleHTXPrimaryButtonStyle: ButtonStyle {
                     .fill(configuration.isPressed ? HTXTheme.secondaryPurple : HTXTheme.primaryPurple)
             )
             .foregroundColor(.white)
-            .shadow(color: HTXTheme.primaryPurple.opacity(configuration.isPressed ? 0.08 : 0.18), radius: 8, x: 0, y: 4)
     }
 }
 

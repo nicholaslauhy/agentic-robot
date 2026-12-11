@@ -931,6 +931,7 @@ struct DetailedScanWorkflowView: View {
     let plate: String
     let carType: CarType
     let overviewImages: [UIImage]
+    let overviewDetections: [MutableDamageDetection]
     let onCancel: () -> Void
     let onContinueWithoutResults: () -> Void
     let onComplete: (DetailedScanReviewOutcome) -> Void
@@ -994,6 +995,7 @@ struct DetailedScanWorkflowView: View {
                     findings: result.findings,
                     analysisResult: result,
                     scanImages: overviewImages,
+                    overviewDetections: overviewDetections,
                     onComplete: onComplete,
                     onBack: {
                         retainedCaptures = []
@@ -1066,7 +1068,7 @@ struct DetailedScanAnalysisProgressView: View {
                         .font(.subheadline)
                     }
                     .padding()
-                    .background(Color(.systemBackground).opacity(0.92))
+                    .background(HTXTheme.softPurpleCard)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     Text("A mark must remain visible from more than one camera position. Moving reflections are less likely to be returned as damage.")
@@ -1147,7 +1149,7 @@ struct DetailedScanAnalysisProgressView: View {
             }
         }
         .padding()
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 

@@ -293,7 +293,7 @@ struct CarPlateResultView: View {
         damageAnalysisTask = Task {
             do {
                 let results = try await damageAnalysisService.analyzeForPlate(
-                    plate: editablePlate, images: images, angleIndices: angleIndices, largeDamageOnly: false
+                    plate: editablePlate, images: images, angleIndices: angleIndices, largeDamageOnly: true
                 )
                 
                 await MainActor.run {

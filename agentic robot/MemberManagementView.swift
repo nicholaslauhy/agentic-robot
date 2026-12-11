@@ -1,5 +1,6 @@
 import SwiftUI
 import FirebaseAuth
+import FirebaseCore
 import FirebaseFirestore
 
 struct MemberManagementView: View {
@@ -32,7 +33,15 @@ struct MemberManagementView: View {
     @State private var usernameEditError: String? = nil
     @State private var isSavingUsername = false
 
-    private let apiKey = "AIzaSyCDs7rIGPLFs4JySTcIw5E2cusYSLlGiHM"
+    init(registrationRequest: RegistrationRequest? = nil) {
+        _newUsername = State(initialValue: registrationRequest?.name ?? "")
+        _newEmail = State(initialValue: registrationRequest?.email ?? "")
+    }
+
+    private var identityToolkitAPIKey: String? {
+        ProcessInfo.processInfo.environment["HTX_IDENTITY_TOOLKIT_API_KEY"]
+            ?? FirebaseApp.app()?.options.apiKey
+    }
 
     struct MemberEntry: Identifiable {
         let id: String       // Firebase Auth UID = Firestore doc ID
@@ -57,8 +66,16 @@ struct MemberManagementView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
 
-                        Text("Add New Account")
-                            .font(.headline)
+                        HStack {
+                            Text("Add New Account").font(.headline)
+                            Spacer()
+                            PasteButton(payloadType: String.self) { links in
+                                pasteRegistrationRequest(links)
+                            }
+                            .buttonBorderShape(.capsule)
+                            .disabled(isAdding)
+                            .accessibilityLabel("Paste request link")
+                        }
 
                         TextField("Full name / username", text: $newUsername)
                             .textFieldStyle(.roundedBorder)
@@ -296,6 +313,21 @@ struct MemberManagementView: View {
         .requiresRole(.admin)
     }
 
+    private func pasteRegistrationRequest(_ links: [String]) {
+        guard auth.isAdmin, !isAdding else { return }
+        guard let request = links.flatMap({ $0.split(whereSeparator: \.isNewline) })
+            .lazy.compactMap({ RegistrationRequest(reviewLink: String($0)) }).first else {
+            addError = "Copy the request link from the registration email and try again."
+            return
+        }
+        newUsername = request.name
+        newEmail = request.email
+        newPassword = ""
+        selectedRole = "member"
+        addSuccess = nil
+        addError = nil
+    }
+
     private func usernameEditor(for member: MemberEntry) -> some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 18) {
@@ -429,7 +461,8 @@ struct MemberManagementView: View {
         addError = nil
         addSuccess = nil
 
-        guard let url = URL(string: "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=\(apiKey)") else {
+        guard let apiKey = identityToolkitAPIKey,
+              let url = URL(string: "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=\(apiKey)") else {
             addError = "Invalid API configuration."
             isAdding = false
             return
@@ -438,6 +471,7 @@ struct MemberManagementView: View {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Bundle.main.bundleIdentifier, forHTTPHeaderField: "X-Ios-Bundle-Identifier")
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
             "email": email,
             "password": password,
@@ -579,15 +613,15 @@ struct MemberManagementView: View {
     
     private func sendPasswordResetEmail(to email: String) {
 
-        guard let url = URL(
-            string: "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=\(apiKey)"
-        ) else {
+        guard let apiKey = identityToolkitAPIKey,
+              let url = URL(string: "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=\(apiKey)") else {
             return
         }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Bundle.main.bundleIdentifier, forHTTPHeaderField: "X-Ios-Bundle-Identifier")
 
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
             "requestType": "PASSWORD_RESET",

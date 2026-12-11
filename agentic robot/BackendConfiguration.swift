@@ -1,6 +1,6 @@
 import Foundation
 
-enum BackendConfiguration {
+nonisolated enum BackendConfiguration {
     private static let infoPlistKey = "HTXBackendBaseURL"
     private static let environmentKey = "HTX_BACKEND_BASE_URL"
 

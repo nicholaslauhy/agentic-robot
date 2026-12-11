@@ -251,18 +251,19 @@ struct MemberReportsView: View {
             Spacer()
 
             Button(action: fetchReports) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.headline)
-                    .foregroundColor(HTXTheme.primaryPurple)
-                    .frame(width: 40, height: 40)
-                    .background(HTXTheme.primaryPurple.opacity(0.08))
-                    .clipShape(Circle())
+                Label("Refresh", systemImage: "arrow.clockwise")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(HTXTheme.primaryPurple)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(HTXTheme.primaryPurple.opacity(0.08), in: Capsule())
+                    .contentShape(Capsule())
             }
             .disabled(isLoading)
             .accessibilityLabel("Refresh my reports")
         }
         .padding()
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .padding(.horizontal)
         .padding(.top, 12)
@@ -307,13 +308,15 @@ struct MemberReportsView: View {
                     }
                 } label: {
                     Text(filter.rawValue)
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background {
                             if selectedProgress == filter {
                                 RoundedRectangle(cornerRadius: 9)
-                                    .fill(HTXTheme.primaryPurple.opacity(0.12))
+                                    .fill(HTXTheme.selectedPurpleControl)
                                     .matchedGeometryEffect(
                                         id: "member-report-progress-filter",
                                         in: progressFilterAnimation
@@ -324,12 +327,14 @@ struct MemberReportsView: View {
                             selectedProgress == filter ? HTXTheme.primaryPurple : .secondary
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selectedProgress == filter ? .isSelected : [])
             }
         }
         .padding(4)
-        .background(Color(.secondarySystemBackground))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal)
         .padding(.vertical, 6)
@@ -352,11 +357,11 @@ struct MemberReportsView: View {
             }
         }
         .padding(12)
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(HTXTheme.primaryPurple.opacity(0.18), lineWidth: 1)
+                .strokeBorder(HTXTheme.softPurpleBorder, lineWidth: 1)
         )
         .padding(.horizontal)
         .padding(.bottom, 8)
@@ -468,7 +473,7 @@ struct MemberReportsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 15))
         .overlay(
             RoundedRectangle(cornerRadius: 15)

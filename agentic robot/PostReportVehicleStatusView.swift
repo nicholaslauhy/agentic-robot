@@ -196,7 +196,7 @@ struct PostReportVehicleStatusView: View {
             }
         }
         .padding(16)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .overlay(
             RoundedRectangle(cornerRadius: 18)

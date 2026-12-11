@@ -131,7 +131,7 @@ struct ReportsListView: View {
                     }
                 }
                 .padding(12)
-                .background(Color(.systemBackground).opacity(0.9))
+                .background(HTXTheme.softPurpleCard)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12)
                     .stroke(selectedCategory.accentColor.opacity(0.25), lineWidth: 1))
@@ -472,7 +472,7 @@ private struct ReportRowCard: View {
             }
         }
         .padding(14)
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(accent.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.04), radius: 4, y: 2)
@@ -521,7 +521,7 @@ struct ReportDetailSheet: View {
                                 .padding(.top, 2)
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 24)
-                        .background(Color(.systemBackground).opacity(0.9))
+                        .background(HTXTheme.softPurpleCard)
                         .clipShape(RoundedRectangle(cornerRadius: 18)).padding(.horizontal)
 
                         // Details
@@ -1473,7 +1473,7 @@ struct FuelDetailSheet: View {
                         .background(Color(.secondarySystemBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                } else if allowsFollowUpActions {
+                } else if allowsFollowUpActions && auth.isAdmin {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 4) {
                             Text("Follow-up Notes")
@@ -1605,7 +1605,7 @@ struct FuelDetailSheet: View {
     }
 
     private func saveFollowUp(as decision: FuelFollowUpStatus) {
-        guard followUpStatus == .pending,
+        guard auth.isAdmin, allowsFollowUpActions, followUpStatus == .pending,
               decision == .completed || decision == .rejected,
               !isSavingFollowUp else { return }
 
@@ -1622,23 +1622,37 @@ struct FuelDetailSheet: View {
             "adminFollowedUpAt": FieldValue.serverTimestamp()
         ]
 
-        Firestore.firestore()
-            .collection("fuel_refuel_reports")
-            .document(doc.id)
-            .setData(payload, merge: true) { error in
-                DispatchQueue.main.async {
-                    isSavingFollowUp = false
-                    if let error {
-                        let action = decision == .rejected ? "reject the report" : "complete the follow-up"
-                        followUpError = "Could not \(action): \(error.localizedDescription)"
-                        return
-                    }
-                    followUpStatus = decision
-                    followedUpByName = auth.currentUsername
-                    followedUpAt = Date()
-                    onFollowUpUpdated()
+        let database = Firestore.firestore()
+        let reference = database.collection("fuel_refuel_reports").document(doc.id)
+        database.runTransaction({ transaction, errorPointer in
+            do {
+                let snapshot = try transaction.getDocument(reference)
+                guard let data = snapshot.data(),
+                      FuelFollowUpStatus(firestoreValue: data["adminFollowUpStatus"]) == .pending else {
+                    errorPointer?.pointee = NSError(domain: "FuelFollowUp", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "This report has already been reviewed or removed. Reopen it to refresh its status."
+                    ])
+                    return nil
                 }
+                transaction.updateData(payload, forDocument: reference)
+            } catch {
+                errorPointer?.pointee = error as NSError
             }
+            return nil
+        }, completion: { _, error in
+            DispatchQueue.main.async {
+                isSavingFollowUp = false
+                if let error {
+                    let action = decision == .rejected ? "reject the report" : "complete the follow-up"
+                    followUpError = "Could not \(action): \(error.localizedDescription)"
+                    return
+                }
+                followUpStatus = decision
+                followedUpByName = auth.currentUsername
+                followedUpAt = Date()
+                onFollowUpUpdated()
+            }
+        })
     }
 
     private func loadReceiptImage() {
@@ -1791,7 +1805,7 @@ private func headerBlock(icon: String, title: String, subtitle: String, accent: 
         Text(subtitle).font(.subheadline.weight(.semibold)).foregroundColor(accent)
     }
     .frame(maxWidth: .infinity).padding(.vertical, 24)
-    .background(Color(.systemBackground).opacity(0.9))
+    .background(HTXTheme.softPurpleCard)
     .clipShape(RoundedRectangle(cornerRadius: 18))
     .padding(.horizontal)
 }
@@ -1810,7 +1824,7 @@ private func sectionCard<Content: View>(
         content()
             .padding(.bottom, 6)
     }
-    .background(Color(.systemBackground).opacity(0.9))
+    .background(HTXTheme.softPurpleCard)
     .clipShape(RoundedRectangle(cornerRadius: 16))
     .overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.12), lineWidth: 1))
     .padding(.horizontal)
@@ -1819,7 +1833,7 @@ private func sectionCard<Content: View>(
 @ViewBuilder
 private func detailCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
     VStack(spacing: 0) { content() }
-        .background(Color(.systemBackground).opacity(0.9))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16)
             .stroke(HTXTheme.primaryPurple.opacity(0.12), lineWidth: 1))
@@ -1875,7 +1889,7 @@ private struct StatusDetailRow: View {
     }
 }
 
-private struct ChecklistStatusRow: View {
+struct ChecklistStatusRow: View {
     let title: String
     let isChecked: Bool
     let accent: Color

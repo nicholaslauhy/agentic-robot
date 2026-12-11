@@ -80,6 +80,13 @@ private struct DetailedCaptureOverride: Identifiable {
     }
 }
 
+private struct DetailedPanelGuideRequest: Identifiable {
+    let panel: DetailedVehiclePanel
+    let offersRecording: Bool
+
+    var id: DetailedVehiclePanel { panel }
+}
+
 /// Optional close-up capture performed after the four overview photographs.
 /// These images are kept separate from the four-angle baseline so later phases
 /// can analyse and project them without changing the existing baseline format.
@@ -90,11 +97,12 @@ struct DetailedVehicleScanView: View {
     let onCancel: () -> Void
     let onComplete: ([DetailedPanelCapture]) -> Void
 
+    @ScaledMetric(relativeTo: .caption) private var panelControlSize: CGFloat = 36
     @State private var selectedPanel = DetailedVehicleScanSpecification.panels[0]
     @State private var captures: [DetailedVehiclePanel: DetailedPanelCapture] = [:]
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showCamera = false
-    @State private var showRecordingGuide = false
+    @State private var panelGuide: DetailedPanelGuideRequest?
     @State private var showExitConfirmation = false
     @State private var errorMessage: String?
     @State private var isPreparingCapture = false
@@ -178,6 +186,7 @@ struct DetailedVehicleScanView: View {
                             showExitConfirmation = true
                         }
                     }
+                    .accessibilityIdentifier("detailed-scan-back")
                 }
             }
             .confirmationDialog(
@@ -206,15 +215,13 @@ struct DetailedVehicleScanView: View {
                 )
                 .ignoresSafeArea()
             }
-            .sheet(isPresented: $showRecordingGuide) {
-                DetailedRecordingGuideView(
-                    panel: selectedPanel,
-                    carType: carType,
-                    onCancel: { showRecordingGuide = false },
-                    onStartRecording: {
-                        showRecordingGuide = false
+            .sheet(item: $panelGuide) { guide in
+                DetailedPanelInfoView(
+                    panel: guide.panel,
+                    onOpenRecorder: guide.offersRecording ? {
+                        panelGuide = nil
                         requestAccessAndPresentRecorder()
-                    }
+                    } : nil
                 )
                 .presentationDetents([.large])
                 .interactiveDismissDisabled(isRequestingCaptureAccess)
@@ -308,6 +315,7 @@ struct DetailedVehicleScanView: View {
             }
             ProgressView(value: progress)
                 .tint(HTXTheme.primaryPurple)
+            DetailedScanRouteGuide()
         }
         .padding()
         .background(HTXTheme.softPurpleCard)
@@ -335,7 +343,7 @@ struct DetailedVehicleScanView: View {
 
     private var panelGuideCard: some View {
         VStack(spacing: 14) {
-            HStack(alignment: .top) {
+            HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Panel \(currentIndex + 1) of \(DetailedVehicleScanSpecification.panels.count)")
                         .font(.caption.bold())
@@ -345,13 +353,27 @@ struct DetailedVehicleScanView: View {
                         .foregroundColor(HTXTheme.primaryPurple)
                 }
                 Spacer()
-                Text(selectedPanel.overviewAngle.label)
-                    .font(.caption.bold())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(HTXTheme.primaryPurple.opacity(0.12))
-                    .foregroundColor(HTXTheme.primaryPurple)
-                    .clipShape(Capsule())
+                HStack(spacing: 6) {
+                    Text(selectedPanel.overviewAngle.label)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: panelControlSize)
+                        .background(HTXTheme.softPurpleControl, in: Capsule())
+
+                    Button {
+                        panelGuide = DetailedPanelGuideRequest(panel: selectedPanel, offersRecording: false)
+                    } label: {
+                        Image(systemName: "info.circle")
+                            .font(.headline)
+                            .frame(width: panelControlSize, height: panelControlSize)
+                            .background(HTXTheme.softPurpleControl, in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Guide for \(selectedPanel.displayName)")
+                }
+                .foregroundStyle(HTXTheme.primaryPurple)
             }
 
             ZStack {
@@ -361,7 +383,6 @@ struct DetailedVehicleScanView: View {
                 )
 
                 DetailedPanelHighlightOverlay(panel: selectedPanel)
-                DetailedPanelSweepDirectionOverlay(panel: selectedPanel)
             }
             .frame(maxWidth: 780)
             .frame(height: 280)
@@ -379,18 +400,16 @@ struct DetailedVehicleScanView: View {
                     .padding(10)
             }
 
-            DetailedScanSweepGuide()
-
             VStack(alignment: .leading, spacing: 6) {
                 Label(selectedPanel.coverageHint, systemImage: "camera.viewfinder")
-                Label(DetailedVehicleScanSpecification.operatorInstruction, systemImage: "arrow.left.and.right")
+                Label(DetailedVehicleScanSpecification.operatorInstruction, systemImage: "arrow.left")
             }
             .font(.footnote)
             .foregroundColor(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding()
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(HTXTheme.softPurpleBorder, lineWidth: 1))
     }
@@ -461,7 +480,7 @@ struct DetailedVehicleScanView: View {
                         .foregroundColor(HTXTheme.primaryPurple)
                     Text("No sweep recorded for this panel")
                         .font(.headline)
-                    Text("Record for about five seconds while moving through the three demonstrated camera positions.")
+                    Text("Record one slow right-to-left sweep for about five seconds.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -526,7 +545,7 @@ struct DetailedVehicleScanView: View {
 
                 Button {
                     errorMessage = nil
-                    showRecordingGuide = true
+                    panelGuide = DetailedPanelGuideRequest(panel: selectedPanel, offersRecording: true)
                 } label: {
                     Label("Record Guided Sweep", systemImage: "video.fill")
                         .font(.headline)
@@ -934,98 +953,6 @@ private struct DetailedVideoPicker: UIViewControllerRepresentable {
     }
 }
 
-private struct DetailedRecordingGuideView: View {
-    let panel: DetailedVehiclePanel
-    let carType: CarType
-    let onCancel: () -> Void
-    let onStartRecording: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    VStack(spacing: 7) {
-                        Text("How to record this panel")
-                            .font(.title.bold())
-                            .foregroundColor(HTXTheme.primaryPurple)
-                        Text(panel.displayName)
-                            .font(.headline)
-                        Text("This is a short sideways sweep—not a full walk around the car.")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-
-                    ZStack {
-                        CarSilhouetteView(
-                            carType: carType,
-                            angleId: panel.overviewAngle.rawValue
-                        )
-                        .opacity(0.86)
-
-                        DetailedPanelHighlightOverlay(panel: panel)
-                        DetailedPanelSweepDirectionOverlay(panel: panel)
-                    }
-                    .frame(maxWidth: 760)
-                    .frame(height: 270)
-                    .frame(maxWidth: .infinity)
-                    .background(HTXTheme.softPurpleCard.opacity(0.55))
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-
-                    DetailedScanSweepGuide()
-
-                    VStack(alignment: .leading, spacing: 13) {
-                        recordingStep(1, "Stand slightly to the left of the highlighted panel and point the rear camera at it.")
-                        recordingStep(2, "Tap the red Record button, then take two slow sideways steps.")
-                        recordingStep(3, "Keep the highlighted panel centred and fully visible as its reflection changes.")
-                        recordingStep(4, "Stop after the camera reaches the right-hand position (about five seconds).")
-                    }
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-
-                    HStack(spacing: 12) {
-                        Button("Cancel") { onCancel() }
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Color(.secondarySystemBackground))
-                            .foregroundColor(HTXTheme.primaryPurple)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-
-                        Button(action: onStartRecording) {
-                            Label("Open Recorder", systemImage: "video.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .background(HTXTheme.primaryPurple)
-                                .foregroundColor(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 14))
-                        }
-                    }
-                }
-                .padding(24)
-            }
-            .background(SubtleHTXBackground())
-        }
-    }
-
-    private func recordingStep(_ number: Int, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text("\(number)")
-                .font(.caption.bold())
-                .foregroundColor(.white)
-                .frame(width: 26, height: 26)
-                .background(HTXTheme.primaryPurple)
-                .clipShape(Circle())
-            Text(text)
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 struct DetailedCameraGuideLayout: Equatable {
     let guideRect: CGRect
     let silhouetteRect: CGRect
@@ -1142,7 +1069,7 @@ private struct DetailedCameraOverlay: View {
                     y: max(46, layout.guideRect.minY * 0.48)
                 )
 
-                Text("Move with the arrow:  −20°  →  straight  →  +20°")
+                Text("Move with the arrow:  +20°  →  straight  →  −20°")
                     .font(.headline.bold())
                     .foregroundColor(.white)
                     .padding(.horizontal, 18)
@@ -1227,46 +1154,27 @@ private struct DetailedPanelSweepDirectionOverlay: View {
     let panel: DetailedVehiclePanel
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            GeometryReader { geometry in
-                let rect = detailedPanelHighlightRect(panel, in: geometry.size)
-                let horizontalPadding = min(18, rect.width * 0.12)
-                let travel = max(0, rect.width - horizontalPadding * 2)
-                let cycle = timeline.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: 3.6) / 3.6
-                let progress = min(1, cycle / 0.82)
+        GeometryReader { geometry in
+            let rect = detailedPanelHighlightRect(panel, in: geometry.size)
+            let inset = min(18, rect.width * 0.12)
 
-                ZStack {
-                    Path { path in
-                        path.move(
-                            to: CGPoint(
-                                x: rect.minX + horizontalPadding,
-                                y: rect.midY
-                            )
-                        )
-                        path.addLine(
-                            to: CGPoint(
-                                x: rect.maxX - horizontalPadding,
-                                y: rect.midY
-                            )
-                        )
-                    }
-                        .stroke(
-                            Color.white.opacity(0.80),
-                            style: StrokeStyle(lineWidth: 2, dash: [7, 6])
-                        )
-
-                    Image(systemName: "arrow.right.circle.fill")
-                        .font(.system(size: min(48, max(28, rect.height * 0.34))))
-                        .foregroundStyle(.white, HTXTheme.primaryPurple)
-                        .shadow(color: .black.opacity(0.35), radius: 4)
-                        .position(
-                            x: rect.minX + horizontalPadding + (travel * progress),
-                            y: rect.midY
-                        )
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: rect.minX + inset, y: rect.midY))
+                    path.addLine(to: CGPoint(x: rect.maxX - inset, y: rect.midY))
                 }
-                .allowsHitTesting(false)
+                .stroke(
+                    Color.white.opacity(0.80),
+                    style: StrokeStyle(lineWidth: 2, dash: [7, 6])
+                )
+
+                Image(systemName: "arrow.left.circle.fill")
+                    .font(.system(size: min(48, max(28, rect.height * 0.34))))
+                    .foregroundStyle(.white, HTXTheme.primaryPurple)
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                    .position(x: rect.midX, y: rect.midY)
             }
+            .allowsHitTesting(false)
         }
         .accessibilityHidden(true)
     }
@@ -1301,124 +1209,52 @@ private func detailedPanelHighlightRect(
     )
 }
 
-private struct DetailedScanSweepGuide: View {
+private struct DetailedScanRouteGuide: View {
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Label("Camera movement demonstration", systemImage: "figure.walk.motion")
-                    .font(.caption.bold())
-                    .foregroundColor(HTXTheme.primaryPurple)
-                Spacer()
-                Text("NOT A CONTROL")
-                    .font(.caption2.bold())
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color(.systemGray5))
-                    .clipShape(Capsule())
-            }
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 17)
+                    .strokeBorder(HTXTheme.primaryPurple.opacity(0.28), lineWidth: 1.5)
+                    .padding(7)
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                GeometryReader { geometry in
-                    let startX: CGFloat = 64
-                    let endX = max(startX, geometry.size.width - 64)
-                    let startY: CGFloat = 94
-                    let controlY: CGFloat = 14
-                    let cycle = timeline.date.timeIntervalSinceReferenceDate
-                        .truncatingRemainder(dividingBy: 4.2) / 4.2
-                    let progress = CGFloat(min(1, cycle / 0.80))
-                    let inverse = 1 - progress
-                    let x = startX + ((endX - startX) * progress)
-                    let y = (inverse * inverse * startY)
-                        + (2 * inverse * progress * controlY)
-                        + (progress * progress * startY)
-
-                    ZStack {
-                        Path { path in
-                            path.move(to: CGPoint(x: startX, y: startY))
-                            path.addQuadCurve(
-                                to: CGPoint(x: endX, y: startY),
-                                control: CGPoint(x: geometry.size.width / 2, y: controlY)
-                            )
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(HTXTheme.primaryPurple.opacity(0.15))
+                    .frame(width: 24, height: 40)
+                    .overlay {
+                        VStack(spacing: 8) {
+                            RoundedRectangle(cornerRadius: 2).frame(width: 16, height: 6)
+                            RoundedRectangle(cornerRadius: 2).frame(width: 14, height: 4)
                         }
-                        .stroke(
-                            HTXTheme.primaryPurple.opacity(0.55),
-                            style: StrokeStyle(lineWidth: 3, dash: [8, 6])
-                        )
-
-                        Image(systemName: "chevron.right.2")
-                            .font(.caption.bold())
-                            .foregroundColor(HTXTheme.primaryPurple)
-                            .position(x: geometry.size.width * 0.35, y: 42)
-                        Image(systemName: "chevron.right.2")
-                            .font(.caption.bold())
-                            .foregroundColor(HTXTheme.primaryPurple)
-                            .position(x: geometry.size.width * 0.65, y: 42)
-
-                        VStack(spacing: 2) {
-                            Image(systemName: "car.side.fill")
-                                .font(.system(size: 42))
-                            Text("KEEP PANEL CENTRED")
-                                .font(.system(size: 8, weight: .bold))
-                        }
-                        .foregroundColor(.secondary.opacity(0.72))
-                        .position(x: geometry.size.width / 2, y: 98)
-
-                        operatorBadge
-                            .position(x: x, y: y)
-
-                        marker("START", degrees: "−20°")
-                            .position(x: startX, y: 136)
-                        marker("FINISH & STOP", degrees: "+20°")
-                            .position(x: endX, y: 136)
+                        .foregroundStyle(HTXTheme.primaryPurple.opacity(0.45))
                     }
-                }
+
+                routeArrow("arrow.right", alignment: .top)
+                routeArrow("arrow.down", alignment: .trailing)
+                routeArrow("arrow.left", alignment: .bottom)
+                routeArrow("arrow.up", alignment: .leading)
             }
-            .frame(height: 154)
-            .clipped()
+            .frame(width: 76, height: 72)
+            .environment(\.layoutDirection, .leftToRight)
+            .accessibilityHidden(true)
 
-            Text("Record once from START to FINISH, then stop. Do not record the return journey. The demonstration pauses at FINISH and resets to START for the next example.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(12)
-        .background(HTXTheme.softPurpleCard)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Record once from minus 20 degrees to plus 20 degrees around the highlighted panel, then stop")
-    }
-
-    private var operatorBadge: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Circle()
-                .fill(.regularMaterial)
-                .frame(width: 48, height: 48)
-                .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
-
-            Image(systemName: "figure.walk.motion")
-                .font(.system(size: 25, weight: .semibold))
-                .foregroundColor(HTXTheme.primaryPurple)
-                .frame(width: 48, height: 48)
-
-            Image(systemName: "video.fill")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundColor(.white)
-                .frame(width: 20, height: 20)
-                .background(HTXTheme.primaryPurple)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(.white, lineWidth: 2))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Clockwise walk-around")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(HTXTheme.primaryPurple)
+                Text(DetailedVehicleScanSpecification.walkAroundAngles.map(\.label).joined(separator: " → "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    private func marker(_ title: String, degrees: String) -> some View {
-        VStack(spacing: 1) {
-            Text(title)
-                .font(.system(size: 9, weight: .bold))
-            Text(degrees)
-                .font(.system(size: 9))
-                .foregroundColor(.secondary)
-        }
-        .accessibilityHidden(true)
+    private func routeArrow(_ symbol: String, alignment: Alignment) -> some View {
+        Image(systemName: symbol)
+            .font(.caption2.bold())
+            .foregroundStyle(HTXTheme.primaryPurple)
+            .frame(width: 17, height: 17)
+            .background(HTXTheme.softPurpleCard)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
     }
 }

@@ -38,9 +38,11 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		DA6E00000000000000000001 /* Analysis excluded from app */ = {
+		DA6E00000000000000000001 /* Exceptions for "agentic robot" folder in "agentic robot" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (analysis,);
+			membershipExceptions = (
+				analysis,
+			);
 			target = 93B5B86B2FB36C4200EBEB1B /* agentic robot */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -48,8 +50,12 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		93B5B86E2FB36C4200EBEB1B /* agentic robot */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (DA6E00000000000000000001 /* Analysis excluded from app */,);
-			explicitFolders = (analysis,);
+			exceptions = (
+				DA6E00000000000000000001 /* Exceptions for "agentic robot" folder in "agentic robot" target */,
+			);
+			explicitFolders = (
+				analysis,
+			);
 			path = "agentic robot";
 			sourceTree = "<group>";
 		};

@@ -932,33 +932,40 @@ struct AngleFailurePopup: View {
 
 // MARK: - Vehicle Crop Editor
 
-private struct VehicleCropEditorView: View {
+struct VehicleCropEditorView: View {
     let image: UIImage
     let title: String
     let accentColor: Color
     var onCancel: () -> Void
     var onSave: (UIImage) -> Void
+    var instruction = "Drag on the image to select the area you want to keep. The cropped image below will replace the current photo sent for analysis."
+    var onRestoreOriginal: (() -> Void)? = nil
 
     @State private var cropRect: CGRect? = nil
-    @State private var currentDrag: CGRect? = nil
 
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
                 ScrollView {
                     VStack(spacing: 16) {
-                        Text("Drag on the image to select the area you want to keep. The cropped image below will replace the current photo sent for analysis.")
+                        Text(cropRect == nil ? instruction : BoundingBoxOverlayView.adjustmentHint)
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal)
 
-                        cropCanvas(containerSize: geo.size)
+                        BoundingBoxOverlayView(
+                            image: image, normalizedBBox: $cropRect, accentColor: accentColor,
+                            isInteractive: true, shadesOutsideBox: true
+                        )
                             .frame(maxWidth: .infinity)
                             .frame(height: max(460, geo.size.height * 0.72))
                             .background(Color.black.opacity(0.04))
                             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .padding(.horizontal)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel("Crop selection area")
+                            .accessibilityIdentifier("photo-crop-canvas")
 
                         HStack(spacing: 10) {
                             if cropRect != nil {
@@ -978,6 +985,11 @@ private struct VehicleCropEditorView: View {
                         }
                         .font(.caption)
                         .padding(.horizontal)
+
+                        if let onRestoreOriginal {
+                            Button("Restore Original", action: onRestoreOriginal)
+                                .buttonStyle(.bordered)
+                        }
 
                         if let preview = croppedPreviewImage {
                             VStack(spacing: 10) {
@@ -1020,134 +1032,21 @@ private struct VehicleCropEditorView: View {
         }
     }
 
-    private func cropCanvas(containerSize: CGSize) -> some View {
-        GeometryReader { canvasGeo in
-            let imageRect = fittedImageRect(imageSize: image.size, containerSize: canvasGeo.size)
-
-            ZStack(alignment: .topLeading) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: canvasGeo.size.width, height: canvasGeo.size.height)
-
-                if let rect = currentDrag ?? cropRect.map({ denorm($0, imageRect: imageRect) }) {
-                    Color.black.opacity(0.28)
-                        .mask(
-                            Rectangle()
-                                .overlay(
-                                    Rectangle()
-                                        .frame(width: rect.width, height: rect.height)
-                                        .position(x: rect.midX, y: rect.midY)
-                                        .blendMode(.destinationOut)
-                                )
-                        )
-                        .compositingGroup()
-                        .allowsHitTesting(false)
-
-                    Rectangle()
-                        .stroke(accentColor, lineWidth: 2.5)
-                        .frame(width: rect.width, height: rect.height)
-                        .offset(x: rect.minX, y: rect.minY)
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle().path(in: imageRect))
-            .gesture(
-                DragGesture(minimumDistance: 4, coordinateSpace: .local)
-                    .onChanged { value in
-                        currentDrag = clampedRect(from: value.startLocation, to: value.location, within: imageRect)
-                    }
-                    .onEnded { value in
-                        let rect = clampedRect(from: value.startLocation, to: value.location, within: imageRect)
-                        cropRect = normalize(rect, imageRect: imageRect)
-                        currentDrag = nil
-                    }
-            )
-        }
-    }
-
     private var croppedPreviewImage: UIImage? {
         guard let cropRect else { return nil }
         return cropImage(image, normalizedCropRect: cropRect)
-    }
-
-    private func fittedImageRect(imageSize: CGSize, containerSize: CGSize) -> CGRect {
-        let imageAspect = imageSize.width / imageSize.height
-        let containerAspect = containerSize.width / containerSize.height
-
-        let fittedWidth: CGFloat
-        let fittedHeight: CGFloat
-
-        if imageAspect > containerAspect {
-            fittedWidth = containerSize.width
-            fittedHeight = containerSize.width / imageAspect
-        } else {
-            fittedHeight = containerSize.height
-            fittedWidth = containerSize.height * imageAspect
-        }
-
-        return CGRect(
-            x: (containerSize.width - fittedWidth) / 2,
-            y: (containerSize.height - fittedHeight) / 2,
-            width: fittedWidth,
-            height: fittedHeight
-        )
-    }
-
-    private func clampedRect(from start: CGPoint, to end: CGPoint, within bounds: CGRect) -> CGRect {
-        func clamp(_ point: CGPoint) -> CGPoint {
-            CGPoint(
-                x: min(max(point.x, bounds.minX), bounds.maxX),
-                y: min(max(point.y, bounds.minY), bounds.maxY)
-            )
-        }
-
-        let s = clamp(start)
-        let e = clamp(end)
-
-        return CGRect(
-            x: min(s.x, e.x),
-            y: min(s.y, e.y),
-            width: abs(e.x - s.x),
-            height: abs(e.y - s.y)
-        )
-    }
-
-    private func normalize(_ rect: CGRect, imageRect: CGRect) -> CGRect {
-        CGRect(
-            x: (rect.minX - imageRect.minX) / imageRect.width,
-            y: (rect.minY - imageRect.minY) / imageRect.height,
-            width: rect.width / imageRect.width,
-            height: rect.height / imageRect.height
-        )
-    }
-
-    private func denorm(_ rect: CGRect, imageRect: CGRect) -> CGRect {
-        CGRect(
-            x: imageRect.minX + rect.minX * imageRect.width,
-            y: imageRect.minY + rect.minY * imageRect.height,
-            width: rect.width * imageRect.width,
-            height: rect.height * imageRect.height
-        )
     }
 
     private func cropImage(_ image: UIImage, normalizedCropRect rect: CGRect) -> UIImage {
         let normalized = scratchNormalizedImage(image)
         guard let cgImage = normalized.cgImage else { return normalized }
 
-        let safeX = max(0, min(1, rect.minX))
-        let safeY = max(0, min(1, rect.minY))
-        let safeW = max(0.01, min(1 - safeX, rect.width))
-        let safeH = max(0.01, min(1 - safeY, rect.height))
-
+        let pixelSize = CGSize(width: cgImage.width, height: cgImage.height)
         let crop = CGRect(
-            x: safeX * CGFloat(cgImage.width),
-            y: safeY * CGFloat(cgImage.height),
-            width: safeW * CGFloat(cgImage.width),
-            height: safeH * CGFloat(cgImage.height)
-        ).integral
-
-        guard let cropped = cgImage.cropping(to: crop) else { return normalized }
+            x: rect.minX * pixelSize.width, y: rect.minY * pixelSize.height,
+            width: rect.width * pixelSize.width, height: rect.height * pixelSize.height
+        ).integral.intersection(CGRect(origin: .zero, size: pixelSize))
+        guard !crop.isEmpty, let cropped = cgImage.cropping(to: crop) else { return normalized }
         return UIImage(cgImage: cropped, scale: 1, orientation: .up)
     }
 }

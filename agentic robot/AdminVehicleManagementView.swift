@@ -117,6 +117,15 @@ private enum VehicleHistoryCategory: String {
     case refuel
     case status
 
+    var reportCategory: ReportCategory? {
+        switch self {
+        case .np299: return .np299
+        case .checklist: return .secCom
+        case .refuel: return .fuel
+        case .status: return nil
+        }
+    }
+
     var title: String {
         switch self {
         case .np299: return "NP299 Report"
@@ -153,6 +162,25 @@ private struct VehicleHistoryItem: Identifiable {
     let detail: String
     let createdAt: Date?
     let report: RawReportDocument?
+
+    var followUpTitle: String? {
+        guard let data = report?.raw else { return nil }
+        switch category {
+        case .np299:
+            return data["vehicleStatusFollowUpStatus"] as? String == "pending" ? "Vehicle status follow-up" : nil
+        case .checklist:
+            switch ChecklistAdminReviewStatus(firestoreData: data) {
+            case .pending: return "Review checklist"
+            case .escalationRequired: return "Start NP299"
+            case .np299InProgress: return "Continue NP299"
+            case .np299Filed, .noEscalation: return nil
+            }
+        case .refuel:
+            return FuelFollowUpStatus(firestoreValue: data["adminFollowUpStatus"]) == .pending ? "Review refuel report" : nil
+        case .status:
+            return nil
+        }
+    }
 
     var dateText: String {
         guard let createdAt else { return "Date unavailable" }
@@ -380,7 +408,7 @@ struct AdminVehicleManagementView: View {
             }
         }
         .padding(12)
-        .background(Color(.systemBackground).opacity(0.92))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
@@ -452,7 +480,7 @@ struct AdminVehicleManagementView: View {
                     .foregroundColor(.secondary)
             }
             .padding(11)
-            .background(Color(.systemBackground).opacity(0.92))
+            .background(HTXTheme.softPurpleCard)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
@@ -616,7 +644,7 @@ struct AdminVehicleManagementView: View {
             }
         }
         .padding(14)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
@@ -688,7 +716,7 @@ struct AdminVehicleManagementView: View {
             }
         }
         .padding(14)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
@@ -892,6 +920,8 @@ private struct VehicleManagementDetailView: View {
     @State private var isLoadingHistory = false
     @State private var historyError: String?
     @State private var selectedHistory: VehicleHistoryItem?
+    @State private var openingHistoryID: String?
+    @State private var reportOpenError: String?
     @State private var selectedPDFURL: URL?
 
     @State private var baselineSnapshots: [VehicleBaselineSnapshot] = []
@@ -928,7 +958,7 @@ private struct VehicleManagementDetailView: View {
             fetchHistory()
             loadBaseline()
         }
-        .sheet(item: $selectedHistory) { item in
+        .sheet(item: $selectedHistory, onDismiss: fetchHistory) { item in
             if let report = item.report {
                 switch item.category {
                 case .np299:
@@ -940,12 +970,19 @@ private struct VehicleManagementDetailView: View {
                                 selectedPDFURL = url
                             }
                         },
-                        onVehicleStatusFollowUpResolved: onVehicleUpdated
+                        onVehicleStatusFollowUpResolved: refreshVehicleAfterReport
                     )
                 case .checklist:
-                    SecComDetailSheet(doc: report)
+                    if item.followUpTitle != nil {
+                        AdminChecklistReviewDetail(document: report) {
+                            refreshVehicleAfterReport()
+                            loadBaseline()
+                        }
+                    } else {
+                        SecComDetailSheet(doc: report)
+                    }
                 case .refuel:
-                    FuelDetailSheet(doc: report)
+                    FuelDetailSheet(doc: report, allowsFollowUpActions: true)
                 case .status:
                     EmptyView()
                 }
@@ -956,6 +993,14 @@ private struct VehicleManagementDetailView: View {
         }
         .fullScreenCover(item: $selectedBaseline) { snapshot in
             VehicleBaselinePreview(snapshot: snapshot)
+        }
+        .alert("Report Unavailable", isPresented: Binding(
+            get: { reportOpenError != nil },
+            set: { if !$0 { reportOpenError = nil } }
+        )) {
+            Button("OK", role: .cancel) { reportOpenError = nil }
+        } message: {
+            Text(reportOpenError ?? "")
         }
     }
 
@@ -987,7 +1032,7 @@ private struct VehicleManagementDetailView: View {
                 .clipShape(Capsule())
         }
         .padding(16)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal)
     }
@@ -1167,12 +1212,12 @@ private struct VehicleManagementDetailView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
                         Button {
-                            if item.report != nil { selectedHistory = item }
+                            openHistoryReport(item)
                         } label: {
                             historyRow(item)
                         }
                         .buttonStyle(.plain)
-                        .disabled(item.report == nil)
+                        .disabled(item.report == nil || openingHistoryID != nil)
 
                         if index < history.count - 1 {
                             Divider().padding(.leading, 54)
@@ -1205,6 +1250,11 @@ private struct VehicleManagementDetailView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(2)
                 }
+                if let followUpTitle = item.followUpTitle {
+                    Label(followUpTitle, systemImage: "clock.badge.exclamationmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HTXTheme.primaryPurple)
+                }
                 Text(item.dateText)
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -1212,7 +1262,11 @@ private struct VehicleManagementDetailView: View {
 
             Spacer(minLength: 8)
 
-            if item.report != nil {
+            if openingHistoryID == item.id {
+                ProgressView()
+                    .tint(HTXTheme.primaryPurple)
+                    .accessibilityLabel("Opening report")
+            } else if item.report != nil {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
@@ -1221,6 +1275,45 @@ private struct VehicleManagementDetailView: View {
         }
         .padding(.vertical, 11)
         .contentShape(Rectangle())
+    }
+
+    private func openHistoryReport(_ item: VehicleHistoryItem) {
+        guard openingHistoryID == nil, let report = item.report, let category = item.category.reportCategory else { return }
+        openingHistoryID = item.id
+        Task { @MainActor in
+            defer { openingHistoryID = nil }
+            do {
+                let snapshot = try await Firestore.firestore().collection(category.firestoreCollection)
+                    .document(report.id).getDocument(source: .server)
+                guard let data = snapshot.data(),
+                      let currentReport = makeRawReport(collection: category.firestoreCollection, documentID: report.id, data: data) else {
+                    reportOpenError = "This report may have been removed."
+                    fetchHistory()
+                    return
+                }
+                selectedHistory = historyItem(category: item.category, report: currentReport)
+            } catch {
+                reportOpenError = "Could not load the latest report. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func refreshVehicleAfterReport() {
+        onVehicleUpdated()
+        Task { @MainActor in
+            let snapshot = try? await Firestore.firestore().collection("vehicles")
+                .document(vehicle.id).getDocument(source: .server)
+            guard let data = snapshot?.data() else { return }
+            let hasDraft = hasStatusChanges
+            vehicle.status = VehicleOperationalStatus(firestoreValue: data["operationalStatus"])
+            vehicle.statusNotes = data["statusNotes"] as? String ?? ""
+            vehicle.updatedBy = data["statusUpdatedByName"] as? String ?? ""
+            vehicle.updatedAt = (data["statusUpdatedAt"] as? Timestamp)?.dateValue()
+            if !hasDraft {
+                selectedStatus = vehicle.status
+                statusNotes = vehicle.statusNotes
+            }
+        }
     }
 
     private var hasStatusChanges: Bool {
@@ -1393,33 +1486,33 @@ private struct VehicleManagementDetailView: View {
                             data: data
                         ) else { return nil }
 
-                        let detail: String
-                        switch category {
-                        case .np299:
-                            detail = "\(rawReport.entry.detectionCount) recorded damage case\(rawReport.entry.detectionCount == 1 ? "" : "s")"
-                        case .checklist:
-                            detail = ChecklistAdminReviewStatus(firestoreData: data).title
-                        case .refuel:
-                            detail = FuelFollowUpStatus(
-                                firestoreValue: data["adminFollowUpStatus"]
-                            ).title
-                        case .status:
-                            detail = ""
-                        }
-
-                        return VehicleHistoryItem(
-                            id: "\(category.rawValue)-\(document.documentID)",
-                            category: category,
-                            title: category.title,
-                            subtitle: rawReport.entry.reportNo,
-                            detail: detail,
-                            createdAt: rawReport.entry.createdAt,
-                            report: rawReport
-                        )
+                        return historyItem(category: category, report: rawReport)
                     }
                     loaded(items)
                 }
             }
+    }
+
+    private func historyItem(category: VehicleHistoryCategory, report: RawReportDocument) -> VehicleHistoryItem {
+        let detail: String
+        switch category {
+        case .np299:
+            let count = report.entry.detectionCount
+            let damage = "\(count) recorded damage case\(count == 1 ? "" : "s")"
+            detail = report.raw["vehicleStatusFollowUpStatus"] as? String == "completed"
+                ? "\(damage) · Status follow-up completed" : damage
+        case .checklist:
+            detail = ChecklistAdminReviewStatus(firestoreData: report.raw).title
+        case .refuel:
+            detail = FuelFollowUpStatus(firestoreValue: report.raw["adminFollowUpStatus"]).title
+        case .status:
+            detail = ""
+        }
+        return VehicleHistoryItem(
+            id: "\(category.rawValue)-\(report.id)", category: category,
+            title: category.title, subtitle: report.entry.reportNo,
+            detail: detail, createdAt: report.entry.createdAt, report: report
+        )
     }
 
     private func makeRawReport(
@@ -1606,7 +1699,7 @@ private struct VehicleManagementDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color(.systemBackground).opacity(0.94))
+        .background(HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16)

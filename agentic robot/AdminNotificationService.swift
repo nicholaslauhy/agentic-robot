@@ -346,7 +346,7 @@ struct AdminNotificationsView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
-        .background(Color(.systemBackground).opacity(isUnread ? 1 : 0.78))
+        .background(isUnread ? HTXTheme.selectedPurpleControl : HTXTheme.softPurpleCard)
         .clipShape(RoundedRectangle(cornerRadius: 15))
         .overlay(
             RoundedRectangle(cornerRadius: 15)
